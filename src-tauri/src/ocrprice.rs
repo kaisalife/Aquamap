@@ -53,14 +53,31 @@ pub fn trigger(app: AppHandle) {
         let x = (cx + 24).max(0);
         let y = (cy - 40).max(0);
         let cmd = format!("{x} {y} {REGION_W} {REGION_H}");
+        let t0 = std::time::Instant::now();
+        crate::commands::app_log(&app, &format!("[ocr] 查价触发 {cmd}"));
+        // 先给一句"在识别"：OCR 首次要加载模型、截屏 + 识别要好几秒，
+        // 什么都不弹会让用户以为 F3 没生效（Electron 版同样会先画提示）。
+        show(&app, json!({ "notice": "截取区域 · 识别文字中…" }));
         let text = match ocr::recognize(&cmd) {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("[ocr] 识别失败：{e}");
+                crate::commands::app_log(
+                    &app,
+                    &format!("[ocr] 查价失败（{} ms）：{e}", t0.elapsed().as_millis()),
+                );
                 show(&app, json!({ "notice": format!("OCR 不可用：{e}") }));
                 return;
             }
         };
+        crate::commands::app_log(
+            &app,
+            &format!(
+                "[ocr] 查价成功（{} ms）：{}",
+                t0.elapsed().as_millis(),
+                text.replace('\n', " | ")
+            ),
+        );
         eprintln!("[ocr] 识别文本：{}", text.replace('\n', " | "));
         let first = text
             .lines()
@@ -74,18 +91,48 @@ pub fn trigger(app: AppHandle) {
         }
         let mode = if mode == "auto" { "pve" } else { mode.as_str() };
         match keys::find_item(&data_root, &first, mode) {
-            Some(v) => show(
-                &app,
-                json!({
-                    "name": v["name"],
-                    "raw": first,
-                    "match": {
-                        "flea": v["flea"],
-                        "avg24": v["avg24"],
-                        "buy": v["buy"],
-                    },
-                }),
-            ),
+            Some(v) => {
+                // 这件东西"该卖还是该留"：任务需求 + 藏身处需求（只列还没建到的等级）+ 剧情需求
+                // （Electron 的 needsOfItem，数据都是离线 dump；藏身处按当前模式的设施等级过滤）
+                let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let cfg = {
+                    let st = app.state::<AppState>();
+                    let c = st.settings.lock().unwrap();
+                    c.clone()
+                };
+                let tasks = keys::task_needs(&data_root, &cfg, mode, &id);
+                let hideout = keys::hideout_needs(&data_root, &cfg, mode, &id);
+                let storyline = keys::storyline_needs(&data_root, &cfg, mode, &id);
+                let needs = keys::summarize_needs(&tasks, &hideout, &storyline);
+                crate::commands::app_log(
+                    &app,
+                    &format!(
+                        "[ocr] 需求：{} 任务 {} / 藏身处 {} / 剧情 {}（FIR {}）",
+                        v.get("name").and_then(|x| x.as_str()).unwrap_or(""),
+                        tasks.len(),
+                        hideout.len(),
+                        storyline.len(),
+                        needs
+                            .pointer("/fir/total")
+                            .and_then(|x| x.as_i64())
+                            .unwrap_or(0)
+                    ),
+                );
+                show(
+                    &app,
+                    json!({
+                        "name": v["name"],
+                        "raw": first,
+                        "mode": mode,
+                        "needs": needs,
+                        "match": {
+                            "flea": v["flea"],
+                            "avg24": v["avg24"],
+                            "buy": v["buy"],
+                        },
+                    }),
+                )
+            }
             None => show(
                 &app,
                 json!({ "raw": first, "notice": format!("没匹配到物品：「{first}」") }),
@@ -143,7 +190,8 @@ fn show(app: &AppHandle, payload: Value) {
 
 /// 页面渲染完把内容高度报回来，浮窗按内容自适应（少了 260 高的大片空白）
 pub fn resize(app: &AppHandle, h: f64) {
-    let h = h.clamp(60.0, 420.0);
+    // 上限放到 900：需求全列（最多 25 条藏身处）时不能裁掉内容
+    let h = h.clamp(60.0, 900.0);
     match app.get_webview_window("ocr") {
         Some(w) => {
             if let Err(e) = w.set_size(tauri::LogicalSize::new(360.0, h)) {

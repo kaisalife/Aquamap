@@ -76,7 +76,7 @@ fn resolve_logs_root(cur: &Path) -> Option<PathBuf> {
         .find(|p| has_session_dirs(p))
 }
 
-fn app_log(app: &AppHandle, msg: &str) {
+pub(crate) fn app_log(app: &AppHandle, msg: &str) {
     let st = app.state::<AppState>();
     let file = st.app_data.join("app.log");
     let line = format!("{} {}\n", chrono_like_now(), msg);
@@ -115,7 +115,7 @@ fn open_in_explorer(target: &str) -> Result<(), String> {
 pub async fn api_call(app: AppHandle, cmd: String, args: Vec<Value>) -> Value {
     match cmd.as_str() {
         // ---------------- 状态 / 配置 ----------------
-        "state:get" => app.state::<AppState>().payload(),
+        "state:get" => app.state::<AppState>().payload(&app),
 
         "config:get" => app.state::<AppState>().settings.lock().unwrap().clone(),
 
@@ -126,6 +126,9 @@ pub async fn api_call(app: AppHandle, cmd: String, args: Vec<Value>) -> Value {
                 let mut cfg = st.settings.lock().unwrap();
                 settings::deep_merge(&mut cfg, &patch);
                 settings::clamp_ui_scale(&mut cfg);
+                // 健身宏延迟只认 15 个 0~60000 的整数（手改 settings.json 塞垃圾值整组回默认）
+                let delays = crate::fitness::normalize_delays(cfg.get("fitnessMacroDelays"));
+                cfg["fitnessMacroDelays"] = json!(delays);
                 let snapped = cfg.clone();
                 settings::save_async(st.settings_path.clone(), snapped.clone());
                 snapped
@@ -138,9 +141,37 @@ pub async fn api_call(app: AppHandle, cmd: String, args: Vec<Value>) -> Value {
                 "miniSizeHotkeys",
                 "miniSizeUpHotkey",
                 "miniSizeDownHotkey",
+                "autoShotHotkey",
             ];
             if patch.as_object().map(|o| o.keys().any(|k| hotkey_keys.contains(&k.as_str()))).unwrap_or(false) {
                 hotkeys::register_all(&app);
+            }
+            // 定时自动截图：开关 / 键 / 间隔 / 截图目录变了就重新应用
+            if patch.get("autoShot").is_some() || patch.get("screenshotsPath").is_some() {
+                crate::autoshot::apply(&app);
+            }
+            // 小地图换屏：已经开着的雷达立刻挪过去
+            if patch.get("miniDisplayId").is_some() {
+                crate::windows::apply_mini_display(&app);
+            }
+            // 战局流程开关（自动开小地图 / 提示音提前量 / 三狗提醒）：状态机复位重来
+            if patch.get("autoShowMap").is_some()
+                || patch.get("alertLeadSec").is_some()
+                || patch.get("goonAlert").is_some()
+            {
+                crate::events::apply(&app);
+            }
+            // 自动健身宏：开关 / 热键 / 延迟变了就重读配置，并把注册状态推回设置页
+            if patch.get("fitnessMacroEnabled").is_some()
+                || patch.get("fitnessMacroHotkey").is_some()
+                || patch.get("fitnessMacroDelays").is_some()
+            {
+                crate::fitness::apply(&app);
+                crate::fitness::publish_state(&app);
+            }
+            // 游戏模式（auto/regular/pve/pvps）：重新判定并广播"当前生效"
+            if patch.get("gameMode").is_some() {
+                crate::mode::refresh(&app);
             }
             // 小地图总开关：关掉就销毁雷达窗口，打开就建回来
             if let Some(on) = patch.get("miniRadar").and_then(|v| v.as_bool()) {
@@ -329,9 +360,15 @@ pub async fn api_call(app: AppHandle, cmd: String, args: Vec<Value>) -> Value {
         }
 
         "diag:open" => {
-            let dir = app.state::<AppState>().app_data.clone();
-            let _ = open_in_explorer(&dir.to_string_lossy());
-            json!({ "ok": true, "path": dir.to_string_lossy() })
+            // 「打开诊断目录」：先归档一份证据包再打开（原版 diag-archive.js 的等价物）
+            let r = crate::diag::archive(&app);
+            let path = r
+                .get("path")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| app.state::<AppState>().app_data.to_string_lossy().to_string());
+            let _ = open_in_explorer(&path);
+            json!({ "ok": true, "path": path, "detail": r })
         }
 
         // ---------------- 小地图雷达 / 大地图 / 资料库 ----------------
@@ -477,12 +514,19 @@ pub async fn api_call(app: AppHandle, cmd: String, args: Vec<Value>) -> Value {
             Value::Null
         }
 
-        "state:sync-mini" => app.state::<AppState>().payload(),
+        "state:sync-mini" => app.state::<AppState>().payload(&app),
 
         // ---------------- 任务日志识别 ----------------
         "quest:log-sync" => questlog::sync_now(&app),
 
         "ocr:last" => ocrprice::last(),
+
+        "ocr:hide" => {
+            if let Some(w) = app.get_webview_window("ocr") {
+                let _ = w.hide();
+            }
+            Value::Null
+        }
 
         "ocr:resize" => {
             let h = arg(&args, 0).as_f64().unwrap_or(0.0);
@@ -532,7 +576,21 @@ pub async fn api_call(app: AppHandle, cmd: String, args: Vec<Value>) -> Value {
                 settings::save_async(path, snap);
             }
             let p = questlog::sync_now(&app);
-            json!({ "ok": true, "mode": mode, "at": at, "progress": p })
+            // 「删除转生前的日志」（不可恢复）：只有用户明确点那个按钮才带 deleteFiles
+            let mut deleted = 0usize;
+            if msg.get("deleteFiles").and_then(|v| v.as_bool()).unwrap_or(false) {
+                if let Some(cut) = at.as_i64() {
+                    let root = {
+                        let st = app.state::<AppState>();
+                        let cfg = st.settings.lock().unwrap();
+                        settings::s(&cfg, "logsPath").to_string()
+                    };
+                    if !root.is_empty() {
+                        deleted = questlog::delete_sessions_before(std::path::Path::new(&root), cut);
+                    }
+                }
+            }
+            json!({ "ok": true, "mode": mode, "at": at, "progress": p, "deleted": deleted })
         }
 
         "quest:prestige-deny" => {
@@ -761,6 +819,43 @@ pub fn load_maps(app: &AppHandle) -> Result<usize, String> {
     let n = maps.len();
     *st.maps.write().unwrap() = Some(maps);
     Ok(n)
+}
+
+/// --needs-test：打印一件物品的"任务 / 藏身处 / 剧情"需求（和查价浮窗同一套查询）。
+/// 藏身处按当前模式的设施等级过滤：`hideoutLevelsByMode[mode][模块]` = 已建到的等级，0 = 没建。
+pub fn needs_test(query: &str, mode: &str) -> i32 {
+    let data_root = paths::data_root();
+    // 用真实配置（藏身处等级就在里面）；文件不存在时 load 会退回出厂值
+    let cfg = crate::settings::load(&paths::app_data_root().join("settings.json"));
+    let Some(v) = crate::keys::find_item(&data_root, query, mode) else {
+        println!("[needs] 没匹配到「{query}」");
+        return 2;
+    };
+    let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let tasks = crate::keys::task_needs(&data_root, &cfg, mode, &id);
+    let hideout = crate::keys::hideout_needs(&data_root, &cfg, mode, &id);
+    let story = crate::keys::storyline_needs(&data_root, &cfg, mode, &id);
+    println!(
+        "[needs] {} ({id}) mode={mode}",
+        v.get("name").and_then(|x| x.as_str()).unwrap_or("?")
+    );
+    println!("[needs] 任务 {} 条", tasks.len());
+    for t in tasks.iter().take(5) {
+        println!("  - {}", serde_json::to_string(t).unwrap_or_default());
+    }
+    println!("[needs] 藏身处 {} 条", hideout.len());
+    for h in hideout.iter().take(8) {
+        println!("  - {}", serde_json::to_string(h).unwrap_or_default());
+    }
+    println!("[needs] 剧情 {} 条", story.len());
+    for s in story.iter().take(5) {
+        println!("  - {}", serde_json::to_string(s).unwrap_or_default());
+    }
+    println!(
+        "[needs] 汇总 {}",
+        crate::keys::summarize_needs(&tasks, &hideout, &story)
+    );
+    0
 }
 
 /// --selftest 用：不启动窗口，只验证数据 / 解析逻辑

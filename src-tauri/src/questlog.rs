@@ -63,8 +63,7 @@ fn session_mode_of(dir: &Path) -> Option<String> {
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| {
-            let n = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-            n.starts_with("application_") && n.ends_with(".log")
+            crate::watch::is_application_log(&p.file_name().unwrap_or_default().to_string_lossy())
         })
         .collect();
     files.sort();
@@ -79,8 +78,59 @@ fn session_mode_of(dir: &Path) -> Option<String> {
     found
 }
 
-fn read_tail(path: &Path, max_bytes: u64) -> String {
-    let Ok(mut f) = std::fs::File::open(path) else {
+/// 删除"整段都在切点之前"的会话目录（转生清理，用户 2026-11-22）。
+///
+/// 判据是会话里 `application_*.log` 的**最新 mtime**：整段都早于切点才删；
+/// 跨切点的会话（转生就发生在那局里）一律保留 —— 删它会把这一世的通知一起带走。
+/// **不可恢复**，所以只有用户明确点了「删除转生前的日志」才会走到这里。
+/// 返回删掉的目录数（渲染层会提示"已删除 N 个转生前的会话日志"）。
+pub fn delete_sessions_before(root: &Path, cutoff: i64) -> usize {
+    if cutoff <= 0 {
+        return 0;
+    }
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    let mut deleted = 0;
+    for e in rd.filter_map(|x| x.ok()) {
+        let name = e.file_name().to_string_lossy().to_string();
+        if !name.to_lowercase().starts_with("log_") {
+            continue;
+        }
+        let dir = e.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let mut newest: i64 = 0;
+        if let Ok(inner) = std::fs::read_dir(&dir) {
+            for f in inner.filter_map(|x| x.ok()) {
+                let fname = f.file_name().to_string_lossy().to_string();
+                if !crate::watch::is_application_log(&fname) {
+                    continue;
+                }
+                if let Ok(md) = f.metadata() {
+                    if let Ok(t) = md.modified() {
+                        if let Ok(d) = t.duration_since(std::time::UNIX_EPOCH) {
+                            newest = newest.max(d.as_millis() as i64);
+                        }
+                    }
+                }
+            }
+        }
+        if newest == 0 || newest >= cutoff {
+            continue;
+        }
+        if std::fs::remove_dir_all(&dir).is_ok() {
+            deleted += 1;
+            eprintln!("[questlog] 删除转生前的会话目录：{name}");
+        } else {
+            eprintln!("[questlog] 删除失败：{name}");
+        }
+    }
+    deleted
+}
+
+fn read_tail(path: &Path, max_bytes: u64) -> String {    let Ok(mut f) = std::fs::File::open(path) else {
         return String::new();
     };
     let size = f.metadata().map(|m| m.len()).unwrap_or(0);
@@ -307,10 +357,31 @@ pub fn progress(logs_root: &Path, settings: &Value) -> Value {
         events.extend(evs);
     }
     let cutoffs = cutoff_map(settings);
+    // 转生检测要按任务名解释"哪一条被重新接了"（Electron 的 questNameOf）
+    let name_map: HashMap<String, String> = crate::questshot::quest_tasks(&crate::paths::data_root())
+        .iter()
+        .filter_map(|t| {
+            Some((
+                t.get("id")?.as_str()?.to_lowercase(),
+                t.get("name")?.as_str()?.to_string(),
+            ))
+        })
+        .collect();
+    let name_of = |id: &str| -> String { name_map.get(&id.to_lowercase()).cloned().unwrap_or_default() };
     let mut modes = Map::new();
     let mut total = 0usize;
     for mode in ["regular", "pve", "pvps"] {
         let cut = cutoffs.get(mode).copied().unwrap_or(0);
+        // 转生判定必须吃**没被 cutOff 过滤**的全量事件：用户手动切点后如果再按切点算，
+        // 转生就永远"检测不到"了（原版同样用全量 events）。
+        let all_mode: Vec<&QuestEvent> = events
+            .iter()
+            .filter(|e| {
+                let em = if e.mode.is_empty() { "regular" } else { e.mode.as_str() };
+                em == mode
+            })
+            .collect();
+        let prestige = crate::prestige::detect(&all_mode, &name_of);
         let mut checked: Vec<String> = Vec::new();
         let mut done: Vec<String> = Vec::new();
         let mut failed: Vec<String> = Vec::new();
@@ -360,7 +431,7 @@ pub fn progress(logs_root: &Path, settings: &Value) -> Value {
                 "done": done,
                 "failed": failed,
                 "cutoff": cut,
-                "prestige": Value::Null,
+                "prestige": prestige,
             }),
         );
     }

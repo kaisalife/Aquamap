@@ -3,16 +3,25 @@
 // settings.rs 里的默认配置是一棵很大的 json! 宏树，默认递归上限不够
 #![recursion_limit = "512"]
 
+mod autoshot;
 mod commands;
+mod diag;
 mod econ;
+mod events;
+mod fitness;
+mod game_mode;
 mod goon;
 mod hotkeys;
 mod keys;
 mod maps;
+mod mode;
 mod ocr;
 mod ocrprice;
 mod parse;
 mod paths;
+// 转生检测（对齐 Electron 版 src/prestige.js）：纯逻辑 + 单测，questlog 里接线
+#[allow(dead_code)]
+mod prestige;
 mod protocol;
 mod questlog;
 mod questmatch;
@@ -33,6 +42,53 @@ fn main() {
     if std::env::args().any(|a| a == "--selftest") {
         let code = commands::selftest();
         std::process::exit(code);
+    }
+    // 查价浮窗的"需求"（任务/藏身处/剧情）冒烟测试：--needs-test "电线"
+    // 不启 GUI、不跑 OCR，直接走 ocrprice 的同一套数据查询，用来核对藏身处等级过滤
+    if let Some(i) = std::env::args().position(|a| a == "--needs-test") {
+        let q = std::env::args()
+            .nth(i + 1)
+            .unwrap_or_else(|| "电线".to_string());
+        let mode = std::env::args().nth(i + 2).unwrap_or_else(|| "pve".to_string());
+        std::process::exit(commands::needs_test(&q, &mode));
+    }
+
+    // 自动截图按键冒烟测试：--autoshot-test "PrintScreen"（不吃局内/前台判定，只验按键通道）
+    if let Some(i) = std::env::args().position(|a| a == "--autoshot-test") {
+        let key = std::env::args()
+            .nth(i + 1)
+            .unwrap_or_else(|| "PrintScreen".to_string());
+        std::process::exit(autoshot::cli_test(&key));
+    }
+    // OCR 截屏模式冒烟测试：--ocr-grab-test x y w h（查价走的就是这条协议）
+    if let Some(i) = std::env::args().position(|a| a == "--ocr-grab-test") {
+        let nums: Vec<i32> = std::env::args()
+            .skip(i + 1)
+            .take(4)
+            .filter_map(|s| s.parse().ok())
+            .collect();
+        if nums.len() < 4 {
+            eprintln!("用法：--ocr-grab-test x y w h");
+            std::process::exit(2);
+        }
+        println!("[ocr] 截屏 {} {} {} {}，启动常驻服务…", nums[0], nums[1], nums[2], nums[3]);
+        let t = std::time::Instant::now();
+        match ocr::ensure() {
+            Ok(seed) => println!("[ocr] 就绪（{seed}，耗时 {} ms）", t.elapsed().as_millis()),
+            Err(e) => {
+                eprintln!("[ocr] 启动失败：{e}");
+                std::process::exit(1);
+            }
+        }
+        let cmd = format!("{} {} {} {}", nums[0], nums[1], nums[2], nums[3]);
+        match ocr::recognize(&cmd) {
+            Ok(text) => println!("[ocr] 截屏识别（{} ms）：\n{}", t.elapsed().as_millis(), text),
+            Err(e) => {
+                eprintln!("[ocr] 截屏识别失败：{e}");
+                std::process::exit(1);
+            }
+        }
+        std::process::exit(0);
     }
     // OCR 冒烟测试：cargo run -- --ocr-test <图片路径>
     if let Some(i) = std::env::args().position(|a| a == "--ocr-test") {
@@ -116,10 +172,30 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![commands::api_call])
         .on_window_event(|window, event| {
-            // 大地图：一失焦就关（和 Electron 版一致；否则整屏置顶窗口会挡住切回游戏）
+            // 大地图：一失焦就关（和 Electron 版一致；否则整屏置顶窗口会挡住切回游戏）。
+            // 开了"常驻内存"（bigmapResident）就只 hide，下次开图秒出。
             if window.label() == "bigmap" {
                 if let tauri::WindowEvent::Focused(false) = event {
-                    let _ = window.close();
+                    let resident = window
+                        .app_handle()
+                        .state::<AppState>()
+                        .settings
+                        .lock()
+                        .map(|c| crate::settings::b(&c, "bigmapResident", false))
+                        .unwrap_or(false);
+                    if resident {
+                        let _ = window.hide();
+                    } else {
+                        let _ = window.close();
+                    }
+                }
+            }
+            // 主窗口关闭 = 退出程序：本移植版没有托盘，雷达/查价这些子窗口会一直
+            // 挂着让进程退不掉（用户实测"关了主窗口，屏幕上还留着一个等待识别的窗"）。
+            // Electron 版默认 minimizeToTray=false，同样是关主窗口就退出。
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    window.app_handle().exit(0);
                 }
             }
         })
@@ -155,6 +231,17 @@ fn main() {
             }
             watch::spawn(handle.clone());
             questlog::spawn(handle.clone());
+            // 定时自动截图（模拟游戏截图键）：常驻 1 Hz 线程 + 按配置起停
+            autoshot::spawn(handle.clone());
+            autoshot::apply(&handle);
+            // 战局流程：自动开小地图 / 提示音倒计时 / 三狗提醒（日志事件驱动，见 events.rs）
+            events::spawn(handle.clone());
+            // 游戏模式：先按设置广播一次"当前生效"，之后每条 Session mode 日志都会重判
+            mode::init(&handle);
+            // 自动健身宏：常驻线程轮询热键长按（不占全局热键，避免吞掉游戏里的 F9）
+            fitness::spawn(handle.clone());
+            fitness::apply(&handle);
+            fitness::publish_state(&handle);
             econ::spawn(handle.clone());
             windows::spawn_pan_poller(handle.clone());
             windows::spawn_input_poller(handle.clone());

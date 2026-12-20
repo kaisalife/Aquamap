@@ -800,6 +800,166 @@ pub fn hideout_needs(data_root: &Path, settings: &Value, mode: &str, id: &str) -
     out
 }
 
+/// 剧情需求（用户 2026-12-08）：只收"三种货币"和"必须战局内带出（FIR）"的剧情物品。
+///
+/// 数据：`storylines.json` 的"剧情 -> 步骤 -> items"，FIR 标记来自 `collection-needs.json`；
+/// 已勾完成的步骤（`settings.story.byMode[mode].checked`，元素是 `storyId:objId`）不再提示。
+/// 其它剧情物品（文件、录音带、钥匙…）一律跳过 —— 浮窗很小，它们挤掉价格区没有意义。
+pub fn storyline_needs(data_root: &Path, settings: &Value, mode: &str, id: &str) -> Vec<Value> {
+    let Some(doc) = load_json_cached(&data_root.join("storylines.json")) else {
+        return Vec::new();
+    };
+    let Some(col) = load_json_cached(&data_root.join("collection-needs.json")) else {
+        return Vec::new();
+    };
+    let mut fir_ids: Vec<String> = Vec::new();
+    if let Some(items) = col.get("items").and_then(|v| v.as_object()) {
+        for (k, v) in items {
+            if v.get("fir").and_then(|x| x.as_bool()).unwrap_or(false) {
+                fir_ids.push(k.clone());
+            }
+        }
+    }
+    let currency = |x: &str| {
+        matches!(
+            x,
+            "5449016a4bdc2d6f028b456f" | "5696686a4bdc2da3298b456a" | "569668774bdc2da2298b4568"
+        )
+    };
+    let done: Vec<String> = settings
+        .pointer(&format!("/story/byMode/{mode}/checked"))
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut out: Vec<Value> = Vec::new();
+    for sl in doc
+        .get("storylines")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default()
+    {
+        let story_id = str_of(&sl, "id");
+        let story = {
+            let n = str_of(&sl, "name");
+            if n.is_empty() { "剧情".to_string() } else { n }
+        };
+        for st in sl
+            .get("steps")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default()
+        {
+            let obj_id = str_of(&st, "objId");
+            if obj_id.is_empty() || done.iter().any(|d| *d == format!("{story_id}:{obj_id}")) {
+                continue;
+            }
+            let step = st.get("index").and_then(|v| v.as_i64()).unwrap_or(0);
+            for it in st
+                .get("items")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default()
+            {
+                if str_of(&it, "id") != id {
+                    continue;
+                }
+                let count = it.get("count").and_then(|v| v.as_i64()).unwrap_or(0);
+                // 数量 0 的条目在 dump 里是"三选一交现金"，写「×0」比不写更误导
+                if count <= 0 {
+                    continue;
+                }
+                let fir = fir_ids.iter().any(|f| *f == id);
+                if !fir && !currency(id) {
+                    continue;
+                }
+                out.push(json!({
+                    "story": story,
+                    "step": step,
+                    "count": count,
+                    "fir": fir,
+                }));
+            }
+        }
+    }
+    out.sort_by(|a, b| {
+        let ca = a.get("count").and_then(|v| v.as_i64()).unwrap_or(0);
+        let cb = b.get("count").and_then(|v| v.as_i64()).unwrap_or(0);
+        cb.cmp(&ca)
+    });
+    out
+}
+
+/// 把三类需求压成浮窗要的展示结构（行文案由渲染层拼，这里只给字段）
+///
+/// `rows` 不截断：用户 2026-12-07 明确要求「不要显示还有 x 处，直接全部显示」，
+/// 单件物品最多 25 条藏身处需求，截断等于让玩家自己数。
+pub fn summarize_needs(tasks: &[Value], hideout: &[Value], storyline: &[Value]) -> Value {
+    let mut rows: Vec<Value> = Vec::new();
+    let mut fir_tasks = 0;
+    let mut fir_hideout = 0;
+    let mut fir_story = 0;
+    for t in tasks {
+        let fir = t.get("fir").and_then(|v| v.as_bool()).unwrap_or(false);
+        if fir {
+            fir_tasks += 1;
+        }
+        rows.push(json!({
+            "kind": "task",
+            "text": format!(
+                "{} ×{}",
+                t.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                t.get("count").and_then(|v| v.as_i64()).unwrap_or(0)
+            ),
+            "fir": fir,
+        }));
+    }
+    for h in hideout {
+        let fir = h.get("fir").and_then(|v| v.as_bool()).unwrap_or(false);
+        if fir {
+            fir_hideout += 1;
+        }
+        rows.push(json!({
+            "kind": "hideout",
+            "text": format!(
+                "{} Lv{} ×{}",
+                h.get("module").and_then(|v| v.as_str()).unwrap_or("藏身处"),
+                h.get("level").and_then(|v| v.as_i64()).unwrap_or(0),
+                h.get("count").and_then(|v| v.as_i64()).unwrap_or(0)
+            ),
+            "fir": fir,
+        }));
+    }
+    for s in storyline {
+        let fir = s.get("fir").and_then(|v| v.as_bool()).unwrap_or(false);
+        if fir {
+            fir_story += 1;
+        }
+        rows.push(json!({
+            "kind": "storyline",
+            "text": format!(
+                "{} · 第{}步 ×{}",
+                s.get("story").and_then(|v| v.as_str()).unwrap_or("剧情"),
+                s.get("step").and_then(|v| v.as_i64()).unwrap_or(1),
+                s.get("count").and_then(|v| v.as_i64()).unwrap_or(0)
+            ),
+            "fir": fir,
+        }));
+    }
+    json!({
+        "rows": rows,
+        "fir": {
+            "tasks": fir_tasks,
+            "hideout": fir_hideout,
+            "storyline": fir_story,
+            "total": fir_tasks + fir_hideout + fir_story,
+        },
+    })
+}
+
 /// 自检用：在这批钥匙 id 里统计"有商人出售价"和"有交换配方"的数量，
 /// 并给出一把有商人价的钥匙作为样例
 pub fn acquire_stats(data_root: &Path, ids: &[String]) -> (usize, usize, Option<String>) {

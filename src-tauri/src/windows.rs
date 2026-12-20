@@ -40,7 +40,7 @@ fn cursor_pos() -> (i32, i32) {
 }
 
 #[cfg(windows)]
-fn key_down(vk: u16) -> bool {
+pub(crate) fn key_down(vk: u16) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     (unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000) != 0
 }
@@ -94,6 +94,66 @@ fn click_through(app: &AppHandle) -> bool {
     settings::b(&cfg, "miniClickThrough", true)
 }
 
+/// 显示器列表（设置页"小地图放在哪块屏"用）。字段对齐渲染层：
+/// `{id, label, primary, w, h}` —— id 用系统设备名，label 是"显示器 N"。
+pub fn displays(app: &AppHandle) -> Value {
+    let primary_name = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .and_then(|m| m.name().cloned());
+    let mut out = Vec::new();
+    if let Ok(list) = app.available_monitors() {
+        for (i, m) in list.iter().enumerate() {
+            let scale = m.scale_factor();
+            let name = m.name().cloned().unwrap_or_else(|| format!("DISPLAY{}", i + 1));
+            let primary = primary_name.as_deref() == Some(name.as_str());
+            out.push(json!({
+                "id": name,
+                "label": format!("显示器 {}", i + 1),
+                "primary": primary,
+                "w": (m.size().width as f64 / scale).round() as i64,
+                "h": (m.size().height as f64 / scale).round() as i64,
+            }));
+        }
+    }
+    Value::Array(out)
+}
+
+/// 设置里指定了"小地图放在某块屏"时，算那块屏右上角的落点（逻辑像素）。
+/// 和 Electron 的 `defaultPos(size, workArea)` 一个意思：右上角留 48/96 的边距。
+fn mini_display_pos(app: &AppHandle, size: f64) -> Option<(f64, f64)> {
+    let want = {
+        let st = app.state::<AppState>();
+        let cfg = st.settings.lock().unwrap();
+        cfg.get("miniDisplayId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .filter(|s| !s.is_empty())
+    }?;
+    let list = app.available_monitors().ok()?;
+    let m = list.iter().find(|m| {
+        m.name().map(|n| n == &want).unwrap_or(false)
+            || format!("{}", m.position().x) == want
+    })?;
+    let scale = m.scale_factor();
+    let x = m.position().x as f64 / scale;
+    let y = m.position().y as f64 / scale;
+    let w = m.size().width as f64 / scale;
+    Some((x + w - size - 48.0, y + 96.0))
+}
+
+/// 设置里换了"哪块屏"：把已经存在的雷达挪过去（没有窗口就什么都不用做）
+pub fn apply_mini_display(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("mini") else {
+        return;
+    };
+    let size = mini_size(app);
+    if let Some((x, y)) = mini_display_pos(app, size) {
+        let _ = w.set_position(tauri::LogicalPosition::new(x, y));
+    }
+}
+
 /// 建（或取）小地图窗口
 pub fn ensure_mini(app: &AppHandle) -> Option<WebviewWindow> {
     if let Some(w) = app.get_webview_window("mini") {
@@ -106,16 +166,22 @@ pub fn ensure_mini(app: &AppHandle) -> Option<WebviewWindow> {
         cfg.get("miniPos").cloned()
     };
     let (sw, _sh) = primary_logical_size(app);
-    let x = saved_pos
-        .as_ref()
-        .and_then(|p| p.get("x"))
-        .and_then(|v| v.as_f64())
-        .unwrap_or(sw - size - 48.0);
-    let y = saved_pos
-        .as_ref()
-        .and_then(|p| p.get("y"))
-        .and_then(|v| v.as_f64())
-        .unwrap_or(96.0);
+    let (x, y) = if let Some((dx, dy)) = mini_display_pos(app, size) {
+        (dx, dy)
+    } else {
+        (
+            saved_pos
+                .as_ref()
+                .and_then(|p| p.get("x"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(sw - size - 48.0),
+            saved_pos
+                .as_ref()
+                .and_then(|p| p.get("y"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(96.0),
+        )
+    };
 
     let win = WebviewWindowBuilder::new(app, "mini", WebviewUrl::App("minimap.html".into()))
         .title("小地图")
@@ -198,7 +264,11 @@ pub fn toggle_bigmap(app: &AppHandle) -> bool {
     if let Some(w) = app.get_webview_window("bigmap") {
         let visible = w.is_visible().unwrap_or(false);
         if visible {
-            let _ = w.close();
+            if bigmap_resident(app) {
+                let _ = w.hide();
+            } else {
+                let _ = w.close();
+            }
             false
         } else {
             let _ = w.show();
@@ -210,9 +280,21 @@ pub fn toggle_bigmap(app: &AppHandle) -> bool {
     }
 }
 
+/// 大地图"常驻内存"（设置里默认关）：开着时关窗只 hide，下次开图省掉 WebView 重建
+/// （原版 Electron 的 bigmapResident，占约 200 MB，换来"秒开"）
+pub fn bigmap_resident(app: &AppHandle) -> bool {
+    let st = app.state::<AppState>();
+    let cfg = st.settings.lock().unwrap();
+    settings::b(&cfg, "bigmapResident", false)
+}
+
 pub fn close_bigmap(app: &AppHandle) -> bool {
     if let Some(w) = app.get_webview_window("bigmap") {
-        let _ = w.close();
+        if bigmap_resident(app) {
+            let _ = w.hide();
+        } else {
+            let _ = w.close();
+        }
     }
     false
 }
@@ -518,7 +600,7 @@ pub fn single_letter_vk(accel: &str) -> Option<u32> {
 
 /// 前台窗口是不是塔科夫。单字母热键只在这种情况下抢，避免在聊天框里打不出 M。
 #[cfg(windows)]
-fn foreground_is_game() -> bool {
+pub(crate) fn foreground_is_game() -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -551,7 +633,7 @@ fn foreground_is_game() -> bool {
 }
 
 #[cfg(not(windows))]
-fn foreground_is_game() -> bool {
+pub(crate) fn foreground_is_game() -> bool {
     false
 }
 

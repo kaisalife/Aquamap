@@ -31,6 +31,12 @@ pub fn defaults() -> Value {
         "miniSizeHotkeys": false,
         "fitnessMacroEnabled": false,
         "fitnessMacroHotkey": "F9",
+        // 15 次左键前的等待（毫秒，用户 2026-11-17 给的值），和 src/fitness.rs 的默认一致
+        "fitnessMacroDelays": [
+            2450, 1550, 1650, 1750, 1780,
+            1710, 1750, 1670, 1685, 1605,
+            1530, 1480, 1493, 1442, 1438
+        ],
         "mapOpacity": 1.0,
         "rotateWithHeading": false,
         "followPlayer": true,
@@ -49,7 +55,7 @@ pub fn defaults() -> Value {
         "ocrEnabled": true,
         "uiScale": 1,
         "autoShowMap": true,
-        "goonAlert": false,
+        "goonAlert": true,
         "autoDeleteScreenshots": true,
         "gameMode": "auto",
         "gameModeDefaultRev": 0,
@@ -150,7 +156,48 @@ pub fn load(path: &Path) -> Value {
     if let Some(saved) = read_json(path) {
         deep_merge(&mut v, &saved);
     }
+    migrate(&mut v);
     v
+}
+
+/// 一次性迁移（对齐 Electron `main.js` 的 loadSettings，别删这些标记位）：
+///   - `gameModeDefaultRev`：早期把默认模式写成 `pve` 的存档搬回 `auto`
+///     （auto 的兜底本来就是 PVE，界面观感不变，但恢复"日志认 PVP/PVPS"的能力）；
+///   - `quests.filtersRev`：老存档那三个筛选的出厂值是 true，现在是"一个都不选"。
+///     rev=2 之后用户自己勾的不再被改。
+fn migrate(v: &mut Value) {
+    let rev = v
+        .get("gameModeDefaultRev")
+        .and_then(|x| x.as_i64())
+        .unwrap_or(0);
+    if rev != 2 {
+        let was_migrated = rev == 1
+            || v.get("gameMode").and_then(|x| x.as_str()) == Some("pve");
+        if let Some(o) = v.as_object_mut() {
+            o.insert("gameModeDefaultRev".into(), json!(2));
+        }
+        if was_migrated && v.get("gameMode").and_then(|x| x.as_str()) == Some("pve") {
+            v["gameMode"] = json!("auto");
+        }
+    }
+    let q_rev = v
+        .pointer("/quests/filtersRev")
+        .and_then(|x| x.as_i64())
+        .unwrap_or(0);
+    if q_rev < 2 {
+        if let Some(q) = v.get_mut("quests").and_then(|x| x.as_object_mut()) {
+            q.insert("filtersRev".into(), json!(2));
+            // 只搬"恰好还是老出厂值（三个全 true）"的存档，用户自己勾过的组合不动
+            let all_true = ["mapOnly", "locationOnly", "checkedOnly"]
+                .iter()
+                .all(|k| q.get(*k).and_then(|x| x.as_bool()).unwrap_or(false));
+            if all_true {
+                for k in ["mapOnly", "locationOnly", "checkedOnly"] {
+                    q.insert(k.into(), json!(false));
+                }
+            }
+        }
+    }
 }
 
 /// 原子写：先写 .tmp 再 rename，避免掉电/杀进程留下半个 JSON。

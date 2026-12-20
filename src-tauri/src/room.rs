@@ -1012,6 +1012,42 @@ fn patch_peer(app: &AppHandle, id: &str, patch: Value) {
     broadcast(app);
 }
 
+/// 新一局：清掉队友上一局留在图上的定位，并告诉服务端"我进新局了"。
+///
+/// 用户 2026-11-21 的原话是「如果一直在玩同一个地图匹配了好几次，下一次匹配把路径删除」——
+/// 原来只有本机轨迹被清，队友那些上一局的点还挂在图上，看着像"现在这局的路线"。
+/// 比较用的是**本机收到时间** `at`（不是对方的截图时间），两台机器时钟不一致也不会误判。
+pub fn new_raid(app: &AppHandle, ts: i64) -> usize {
+    let mut dropped = 0;
+    {
+        let mut g = inner().lock().unwrap();
+        for p in g.peers.iter_mut() {
+            let Some(o) = p.as_object_mut() else { continue };
+            let has_pos = o.get("pos").map(|v| !v.is_null()).unwrap_or(false);
+            if !has_pos {
+                continue;
+            }
+            let at = o.get("at").and_then(|v| v.as_i64()).unwrap_or(0);
+            if at >= ts {
+                continue;
+            }
+            o.insert("pos".into(), Value::Null);
+            dropped += 1;
+        }
+    }
+    if dropped > 0 {
+        broadcast(app);
+    }
+    let online = {
+        let g = inner().lock().unwrap();
+        g.status == "online"
+    };
+    if online {
+        queue_send(json!({ "t": "newraid" }));
+    }
+    dropped
+}
+
 fn normalize_annos(raw: Option<&Value>) -> Map<String, Value> {
     let mut out = Map::new();
     let Some(obj) = raw.and_then(|v| v.as_object()) else {

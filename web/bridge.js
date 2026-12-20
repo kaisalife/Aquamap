@@ -168,6 +168,7 @@
     onQuestShotProgress: (cb) => on('quest-shot:progress', cb),
     onOcrResult: (cb) => on('ocr:result', cb),
     ocrLast: () => call('ocr:last'),
+    ocrHide: () => call('ocr:hide'),
     ocrResize: (h) => call('ocr:resize', h),
 
     // ---- 房间联机 ----

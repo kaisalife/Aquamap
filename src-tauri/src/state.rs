@@ -32,6 +32,11 @@ fn initial_state() -> Map<String, Value> {
     m.insert("logSummary".into(), Value::Null);
     m.insert("mapsVersion".into(), Value::Null);
     m.insert("appVersion".into(), json!(env!("CARGO_PKG_VERSION")));
+    // 构建时间（设置页"构建 …"那一行）：由 build.rs 写进编译期环境变量
+    m.insert(
+        "buildStamp".into(),
+        json!(option_env!("AQUAMAP_BUILD_STAMP").unwrap_or("")),
+    );
     m.insert("annosAt".into(), Value::Null);
     m.insert("autoShotStatus".into(), Value::Null);
     m.insert("ocrHotkey".into(), Value::Null);
@@ -68,12 +73,15 @@ impl AppState {
     }
 
     /// 广播给渲染层的完整 payload（state + config + 环境字段）
-    pub fn payload(&self) -> Value {
+    pub fn payload(&self, app: &AppHandle) -> Value {
         let mut map = self.state.lock().unwrap().clone();
         map.insert("config".into(), self.settings.lock().unwrap().clone());
         map.insert("room".into(), crate::room::snapshot());
         map.insert("server".into(), crate::server::state());
-        map.insert("displays".into(), json!([]));
+        // 显示器列表（设置页"小地图放在哪块屏"的下拉框）：
+        // id 用系统设备名（Windows 是 `\\.\DISPLAY1`），Electron 的数字 display id 在
+        // Tauri 这边拿不到，旧配置里存的数字 id 匹配不上就退回"跟随窗口位置"。
+        map.insert("displays".into(), crate::windows::displays(app));
         // 新手引导要用：数据目录在哪、索引到几张图
         map.insert(
             "dataRoot".into(),
@@ -122,7 +130,7 @@ impl AppState {
 
 /// 广播整个 state（对应 Electron 版的 broadcast）
 pub fn broadcast(app: &AppHandle) {
-    let payload = app.state::<AppState>().payload();
+    let payload = app.state::<AppState>().payload(app);
     let _ = app.emit("state", payload);
 }
 

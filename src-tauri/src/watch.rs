@@ -58,6 +58,9 @@ struct Tail {
     path: PathBuf,
     pos: u64,
     buf: String,
+    /// 这一次读的是"启动时回补的历史日志"：只用来还原 state，不触发开窗/响铃/三狗提醒
+    /// （原版靠"事件时间戳与当前时间差"过滤，移植版直接按"是不是回补"判断，更不容易误判）
+    replay: bool,
 }
 
 pub struct Session {
@@ -74,9 +77,22 @@ fn session_re() -> &'static Regex {
     })
 }
 
-fn is_application_log(name: &str) -> bool {
+/// 是不是"主日志"。**名字不是以 `application_` 开头**：
+/// 游戏真实文件名是 `<会话名> application_000.log`（会话名里带空格），例如
+/// `2026.12.20_12-47-32_1.3.5.1.49322 application_000.log`。
+/// 原版 `log-watcher.js` 的匹配是 `/ application_\d+\.log$/i`（前面有个空格），
+/// 2026-12-20 这里是按"开头"判的 —— 结果一个日志都读不到：自动截图永远 not-in-raid、
+/// 自动切图/提示音/模式判定/任务日志同步全部静默失效。两种写法都要认。
+pub(crate) fn is_application_log(name: &str) -> bool {
     let lower = name.to_lowercase();
-    lower.starts_with("application_") && lower.ends_with(".log")
+    let Some(i) = lower.rfind("application_") else {
+        return false;
+    };
+    let rest = &lower[i + "application_".len()..];
+    match rest.strip_suffix(".log") {
+        Some(stem) => !stem.is_empty() && stem.chars().all(|c| c.is_ascii_digit()),
+        None => false,
+    }
 }
 
 fn application_logs(dir: &Path) -> Vec<PathBuf> {
@@ -217,14 +233,35 @@ fn log_loop(app: AppHandle) {
             tails.clear();
             for f in application_logs(&latest.dir) {
                 let size = std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0);
+                let pos = size.saturating_sub(BACKFILL_BYTES);
                 tails.push(Tail {
                     path: f,
-                    pos: size.saturating_sub(BACKFILL_BYTES),
+                    pos,
                     buf: String::new(),
+                    replay: pos < size,
                 });
             }
+            let n_files = tails.len();
             eprintln!("[logs] 当前会话：{} ({})", latest.name, latest.version);
+            // 写进 app.log（不只是 stderr）：用户看不到控制台，"日志有没有被读进来"
+            // 是自动截图/自动切图不工作时第一个要确认的事
+            crate::commands::app_log(
+                &app,
+                &format!(
+                    "[logs] 当前会话：{} ({}) · 主日志 {n_files} 个",
+                    latest.name, latest.version
+                ),
+            );
+            if n_files == 0 {
+                crate::commands::app_log(
+                    &app,
+                    "[logs] 会话里还没有 application_*.log（游戏刚启动时会晚几百毫秒出现）",
+                );
+            }
             sync_last_map(&app, &latest);
+            crate::events::reset_session(&app);
+            // 新会话的 Session mode 还没到之前，别沿用上一局判出来的模式
+            crate::mode::reset_for_session(&app);
         }
 
         // 会话目录先建、application_*.log 晚几百毫秒才出现，所以每轮都补开
@@ -237,6 +274,7 @@ fn log_loop(app: AppHandle) {
                 path: f,
                 pos: size,
                 buf: String::new(),
+                replay: false,
             });
             // 补开的文件里可能已经有进图行：回扫一次
             let sess = Session {
@@ -268,13 +306,21 @@ fn read_tail(app: &AppHandle, t: &mut Tail, session: &str, version: &str) {
     if f.seek(SeekFrom::Start(t.pos)).is_err() {
         return;
     }
-    let want = (len - t.pos).min(512 * 1024) as usize;
+    // 回补那一批一次读完（最多 2 MB）：分批读会让"哪些行算历史"变得含糊，
+    // 而历史行不能触发开窗/响铃（见 events.rs 的注释）。
+    let want = if t.replay {
+        (len - t.pos) as usize
+    } else {
+        (len - t.pos).min(512 * 1024) as usize
+    };
     let mut buf = vec![0u8; want];
     let Ok(n) = f.read(&mut buf) else { return };
     if n == 0 {
         return;
     }
     t.pos += n as u64;
+    let live = !t.replay;
+    t.replay = false;
     let text = format!("{}{}", t.buf, String::from_utf8_lossy(&buf[..n]));
     let mut lines: Vec<&str> = text.split('\n').collect();
     t.buf = lines.pop().unwrap_or("").to_string();
@@ -283,7 +329,7 @@ fn read_tail(app: &AppHandle, t: &mut Tail, session: &str, version: &str) {
             continue;
         }
         if let Some(ev) = parse::parse_log_line(line) {
-            handle_event(app, &ev, session, version);
+            handle_event(app, &ev, session, version, live);
         }
     }
 }
@@ -318,14 +364,16 @@ fn sync_last_map(app: &AppHandle, sess: &Session) {
         }
     }
     if let Some(ev) = best {
-        handle_event(app, &ev, &sess.name, &sess.version);
+        handle_event(app, &ev, &sess.name, &sess.version, false);
     }
 }
 
-fn handle_event(app: &AppHandle, ev: &Value, session: &str, version: &str) {
+fn handle_event(app: &AppHandle, ev: &Value, session: &str, version: &str, live: bool) {
     let st = app.state::<AppState>();
     let mut patch: Map<String, Value> = Map::new();
     let typ = ev.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let mut detail_key = String::new();
+    let mut detail_name = String::new();
 
     if typ == "scene-preset" || typ == "network-game-create" {
         if let Some(code) = ev.get("raidCode").and_then(|v| v.as_str()) {
@@ -333,6 +381,8 @@ fn handle_event(app: &AppHandle, ev: &Value, session: &str, version: &str) {
             if let Some(d) = guard.as_ref().and_then(|m| m.by_raid_code(code)) {
                 let id = d.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let key = d.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                detail_key = key.clone();
+                detail_name = d.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let cur = st
                     .state
                     .lock()
@@ -358,6 +408,16 @@ fn handle_event(app: &AppHandle, ev: &Value, session: &str, version: &str) {
         json!({ "session": session, "version": version, "lastEvent": ev }),
     );
     crate::state::update(app, Value::Object(patch));
+
+    // 游戏模式：`Session mode:` 是判定的主证据（回补的历史行也要收，否则开着程序进游戏判不出来）
+    if typ == "session-mode" {
+        if let Some(m) = ev.get("mode").and_then(|v| v.as_str()) {
+            crate::mode::note_session_mode(app, m);
+        }
+    }
+
+    // 战局流程（自动开小地图 / 提示音 / 三狗提醒 / 新一局清轨迹）：见 events.rs
+    crate::events::on_log(app, ev, live, &detail_key, &detail_name);
 }
 
 // ---------------------------------------------------------------------------
@@ -413,6 +473,8 @@ fn shot_loop(app: AppHandle) {
             // 「截图添加任务」：任务界面截的图不一定带坐标，所以任意新 PNG 都要先收一份
             // （设置里开了"自动删除截图"时 apply_position 会把原图删掉，顺序不能反）
             crate::questshot::take_file(&app, &name);
+            // 目录里出现了新 PNG = 刚才那次自动按键大概率有效，清掉"连续没效果"计数
+            crate::autoshot::note_screenshot(&app, &name);
             let Some(pos) = parse::parse_screenshot_filename(&name) else {
                 continue;
             };
@@ -472,6 +534,8 @@ pub fn apply_position(app: &AppHandle, pos: &Value, file: &str, path: &Path) {
         "lastFile": file,
     });
     crate::state::update(app, patch);
+    // 拿到新定位：自动截图的按键确实生效了（见 autoshot::note_position）
+    crate::autoshot::note_position(app);
 
     if setting_bool(app, "autoDeleteScreenshots") {
         let _ = std::fs::remove_file(path);
@@ -497,4 +561,36 @@ pub fn latest_screenshot(app: &AppHandle) -> Option<(Value, String, PathBuf)> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_application_log;
+
+    #[test]
+    fn application_log_matches_prefixed_names() {
+        // 游戏真实命名：<会话名> application_000.log（2026-12-20 就栽在这）
+        assert!(is_application_log(
+            "2026.12.20_12-47-32_1.3.5.1.49322 application_000.log"
+        ));
+        assert!(is_application_log("application_000.log"));
+        assert!(is_application_log(
+            "2026.12.20_10-49-15_1.3.5.1.49322 application_12.log"
+        ));
+        assert!(is_application_log(
+            "2026.12.20_10-49-15_1.3.5.1.49322 APPLICATION_1.LOG"
+        ));
+    }
+
+    #[test]
+    fn application_log_rejects_other_logs() {
+        assert!(!is_application_log(
+            "2026.12.20_12-47-32_1.3.5.1.49322 aiData_000.log"
+        ));
+        assert!(!is_application_log(
+            "2026.12.20_12-47-32_1.3.5.1.49322 backend_000.log"
+        ));
+        assert!(!is_application_log("application_.log"));
+        assert!(!is_application_log("application_000.log.bak"));
+    }
 }

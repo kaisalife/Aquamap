@@ -12,6 +12,16 @@
   .row .k { color: #9aa3b2; }
   .row .v { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
   .row.flea .v { color: #fbbf24; font-size: 15px; }
+  .needs { margin-top: 8px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.10); }
+  .fir-banner { font-size: 12px; font-weight: 700; color: #fecaca; background: rgba(220,38,38,0.22);
+                border: 1px solid rgba(248,113,113,0.45); border-radius: 5px; padding: 3px 6px; margin-bottom: 5px; }
+  .need-row { display: flex; align-items: baseline; gap: 6px; padding: 2px 0; font-size: 12px; line-height: 1.35; }
+  .need-row .kind { flex: 0 0 auto; font-size: 11px; padding: 0 4px; border-radius: 3px; color: #0b0e13; font-weight: 700; }
+  .need-row .k-task { background: #7dd3fc; }
+  .need-row .k-hideout { background: #86efac; }
+  .need-row .k-storyline { background: #fcd34d; }
+  .need-row .need-text { flex: 1 1 auto; color: #dfe5ee; word-break: break-all; }
+  .need-row .fir { flex: 0 0 auto; font-size: 11px; color: #f87171; font-weight: 700; }
   .notice { font-size: 13px; color: #f0b3b3; line-height: 1.5; }
   .empty { color: #8294ab; font-size: 13px; }
 </style>
@@ -25,6 +35,32 @@
       let timer = null;
       const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
       const fmt = (n) => (typeof n === 'number' && isFinite(n) ? n.toLocaleString('zh-CN') : '无');
+      const KIND = { task: '任务', hideout: '藏身处', storyline: '剧情' };
+
+      // 「该卖还是该留」：任务 / 藏身处（只列还没建到的等级）/ 剧情需求。
+      // 一条都不截断（用户 2026-12-07：「不要显示还有 x 处，直接全部显示」），
+      // 高度由 Rust 侧按页面报回来的 scrollHeight 自适应。
+      function needsHtml(n) {
+        if (!n || !Array.isArray(n.rows) || !n.rows.length) return '';
+        let html = '<div class="needs">';
+        const fir = n.fir || {};
+        const total = Number(fir.total) || 0;
+        if (total > 0) {
+          const bits = [];
+          if (fir.tasks) bits.push('任务 ' + fir.tasks);
+          if (fir.hideout) bits.push('藏身处 ' + fir.hideout);
+          if (fir.storyline) bits.push('剧情 ' + fir.storyline);
+          html += '<div class="fir-banner">需战局内带出（FIR）× ' + total
+            + (bits.length ? '（' + esc(bits.join(' · ')) + '）' : '') + '</div>';
+        }
+        for (const r of n.rows) {
+          html += '<div class="need-row"><span class="kind k-' + esc(r.kind) + '">'
+            + esc(KIND[r.kind] || r.kind) + '</span><span class="need-text">' + esc(r.text) + '</span>'
+            + (r.fir ? '<span class="fir">带出</span>' : '') + '</div>';
+        }
+        html += '</div>';
+        return html;
+      }
 
       function render(p) {
         if (!p) return;
@@ -40,12 +76,19 @@
           if (buys.length) {
             html += '<div class="row"><span class="k">商人收购</span><span class="v">' + buys.map((b) => esc(b.name) + ' ' + fmt(b.price)).join('<br>') + '</span></div>';
           }
+          html += needsHtml(p.needs);
           card.innerHTML = html;
         }
         if (window.api && api.logToApp) api.logToApp('查价 ' + (p.notice || p.name || p.raw || ''));
         fit();
         clearTimeout(timer);
-        timer = setTimeout(() => { card.innerHTML = '<div class="empty">等待识别…</div>'; fit(); }, 15000);
+        timer = setTimeout(() => {
+          card.innerHTML = '<div class="empty">等待识别…</div>';
+          fit();
+          // 15 秒没新结果就把浮窗收起来 —— 只把文字重置回"等待识别"会留一个空窗挂在屏幕上，
+          // 看起来像"一直卡在等待识别"。下次按 F3 会重新 show 出来。
+          if (window.api && api.ocrHide) api.ocrHide();
+        }, 15000);
       }
 
       // 内容高度报给 Rust，窗口按内容收缩
@@ -60,7 +103,7 @@
       } else {
         fit();
       }
-      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') card.innerHTML = ''; });
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { card.innerHTML = ''; if (window.api && api.ocrHide) api.ocrHide(); } });
     })();
   </script>
 </body>
