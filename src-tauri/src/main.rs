@@ -90,6 +90,44 @@ fn main() {
         }
         std::process::exit(0);
     }
+    // OCR 进程被结束掉之后能否自动拉起：--ocr-restart-test [x y w h]
+    // 步骤：先识别一次 → 杀掉子进程（等价于任务管理器里结束 paddle_ocr.exe）→ 再识别一次
+    if let Some(i) = std::env::args().position(|a| a == "--ocr-restart-test") {
+        let nums: Vec<i32> = std::env::args()
+            .skip(i + 1)
+            .take(4)
+            .filter_map(|s| s.parse().ok())
+            .collect();
+        let (x, y, w, h) = if nums.len() == 4 {
+            (nums[0], nums[1], nums[2], nums[3])
+        } else {
+            (0, 0, 400, 200)
+        };
+        let cmd = format!("{x} {y} {w} {h}");
+        println!("[ocr] 第一次识别（{cmd}）…");
+        match ocr::recognize(&cmd) {
+            Ok(t) => println!("[ocr] 第一次成功：{}", t.replace('\n', " | ")),
+            Err(e) => {
+                eprintln!("[ocr] 第一次就失败：{e}");
+                std::process::exit(1);
+            }
+        }
+        if !ocr::kill_child_for_test() {
+            eprintln!("[ocr] 没能杀掉子进程（进程不在？）");
+            std::process::exit(1);
+        }
+        println!("[ocr] 已结束 paddle_ocr.exe，马上再识别一次…");
+        match ocr::recognize(&cmd) {
+            Ok(t) => {
+                println!("[ocr] 杀掉后第二次成功（已自动重启）：{}", t.replace('\n', " | "));
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("[ocr] 杀掉后仍然失败：{e}");
+                std::process::exit(1);
+            }
+        }
+    }
     // OCR 冒烟测试：cargo run -- --ocr-test <图片路径>
     if let Some(i) = std::env::args().position(|a| a == "--ocr-test") {
         let Some(p) = std::env::args().nth(i + 1) else {
@@ -248,6 +286,8 @@ fn main() {
             windows::spawn_wheel_hook(handle.clone());
             // 雷达看门狗：窗口被藏起来/被系统吞掉后自动拉回来（对应 Electron 的 startMiniWatchdog）
             windows::spawn_mini_watchdog(handle.clone());
+            // OCR 重启/失败要能写进 app.log（release 没有控制台）
+            ocr::set_app(handle.clone());
             // 全局热键（F6 小地图 / F7 大地图…）与雷达窗口
             hotkeys::register_all(&handle);
             {

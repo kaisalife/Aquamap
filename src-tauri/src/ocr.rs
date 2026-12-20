@@ -281,9 +281,37 @@ impl Drop for Ocr {
 // ---------------------------------------------------------------------------
 
 static SERVICE: OnceLock<Mutex<Option<Ocr>>> = OnceLock::new();
+static LOG_APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+/// 主窗口起来后挂一下 AppHandle，好把重启动作写进 app.log（选 eprintln 在 release 里看不见）
+pub fn set_app(app: tauri::AppHandle) {
+    let _ = LOG_APP.set(app);
+}
+
+fn log(msg: &str) {
+    if let Some(app) = LOG_APP.get() {
+        crate::commands::app_log(app, msg);
+    }
+    eprintln!("{msg}");
+}
 
 fn cell() -> &'static Mutex<Option<Ocr>> {
     SERVICE.get_or_init(|| Mutex::new(None))
+}
+
+/// 子进程是不是已经没了（被任务管理器结束 / 自己崩溃）
+fn child_exited(svc: &mut Ocr) -> bool {
+    match svc.child.lock() {
+        Ok(mut c) => matches!(c.try_wait(), Ok(Some(_))),
+        Err(_) => true,
+    }
+}
+
+/// 丢掉当前进程（Drop 里会 kill，残留的 paddle_ocr.exe 一并收掉）
+fn drop_service() {
+    if let Ok(mut g) = cell().lock() {
+        *g = None;
+    }
 }
 
 pub fn ensure() -> Result<String, String> {
@@ -302,12 +330,55 @@ pub fn ensure() -> Result<String, String> {
     }
     Ok("已就绪".into())
 }
-/// 全局识别入口：命令 = 协议行（`x y w h` 或 `f "路径" x y w h`）
-pub fn recognize(cmd: &str) -> Result<String, String> {
+
+fn recognize_once(cmd: &str) -> Result<String, String> {
     ensure()?;
     let mut g = cell().lock().unwrap();
-    let svc = g.as_mut().ok_or("OCR 未就绪")?;
+    let Some(svc) = g.as_mut() else { return Err("OCR 未就绪".into()) };
+    if child_exited(svc) {
+        // 别对着死进程写管道白等超时，直接交给 recognize() 走重启
+        return Err("OCR 进程已退出".into());
+    }
     svc.request(cmd, Duration::from_secs(30))
+}
+
+/// 全局识别入口：命令 = 协议行（`x y w h` 或 `f "路径" x y w h`）
+///
+/// 进程是常驻的，但用户可能在任务管理器里把它结束掉、或者它自己崩掉。
+/// 以前这里只管"没有就启动一次"，于是进程一没就永久报「写 OCR 失败」，
+/// 只能重启整个程序（用户 2026-12-20：「这个不能在关闭 OCR 进程后重新拉起吗」）。
+/// 现在：进程没了 / 写管道失败 / 超时 → 丢掉旧进程、重启一次、把这条命令重发一次。
+pub fn recognize(cmd: &str) -> Result<String, String> {
+    match recognize_once(cmd) {
+        Ok(text) => Ok(text),
+        Err(first) => {
+            log(&format!("[ocr] 识别失败（{first}）-> 重启 OCR 进程后重试"));
+            drop_service();
+            match recognize_once(cmd) {
+                Ok(text) => {
+                    log("[ocr] 重启后识别成功");
+                    Ok(text)
+                }
+                Err(second) => Err(format!("{second}（已自动重启一次）")),
+            }
+        }
+    }
+}
+
+/// 测试用：模拟"用户在任务管理器里把 paddle_ocr.exe 结束了"
+/// （`--ocr-restart-test` 用它验证自动拉起，见 main.rs）
+pub fn kill_child_for_test() -> bool {
+    let mut g = match cell().lock() {
+        Ok(g) => g,
+        Err(_) => return false,
+    };
+    match g.as_mut() {
+        None => false,
+        Some(svc) => match svc.child.lock() {
+            Ok(mut c) => c.kill().is_ok(),
+            Err(_) => false,
+        },
+    }
 }
 
 /// 读 PNG 尺寸（IHDR：宽高为 16..24 的大端 u32）
