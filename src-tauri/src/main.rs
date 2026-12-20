@@ -1,0 +1,214 @@
+// 发布版不弹控制台；调试版保留（--selftest 要用到 stdout）
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// settings.rs 里的默认配置是一棵很大的 json! 宏树，默认递归上限不够
+#![recursion_limit = "512"]
+
+mod commands;
+mod econ;
+mod goon;
+mod hotkeys;
+mod keys;
+mod maps;
+mod ocr;
+mod ocrprice;
+mod parse;
+mod paths;
+mod protocol;
+mod questlog;
+mod questmatch;
+mod questshot;
+mod room;
+mod server;
+mod settings;
+mod state;
+mod update;
+mod watch;
+mod windows;
+
+use state::AppState;
+use tauri::Manager;
+
+fn main() {
+    // 无 GUI 自检：cargo run -- --selftest
+    if std::env::args().any(|a| a == "--selftest") {
+        let code = commands::selftest();
+        std::process::exit(code);
+    }
+    // OCR 冒烟测试：cargo run -- --ocr-test <图片路径>
+    if let Some(i) = std::env::args().position(|a| a == "--ocr-test") {
+        let Some(p) = std::env::args().nth(i + 1) else {
+            eprintln!("用法：--ocr-test <png 路径>");
+            std::process::exit(2);
+        };
+        let path = std::path::PathBuf::from(p);
+        let Some((w, h)) = ocr::png_size(&path) else {
+            eprintln!("读不到 PNG 尺寸：{}", path.display());
+            std::process::exit(2);
+        };
+        println!("[ocr] 图片 {}x{}，启动常驻服务…", w, h);
+        let t = std::time::Instant::now();
+        match ocr::ensure() {
+            Ok(seed) => println!("[ocr] 就绪（{}，耗时 {} ms）", seed, t.elapsed().as_millis()),
+            Err(e) => {
+                eprintln!("[ocr] 启动失败：{e}");
+                std::process::exit(1);
+            }
+        }
+        let cmd = format!(r#"f "{}" 0 0 {w} {h}"#, path.display());
+        match ocr::recognize(&cmd) {
+            Ok(text) => {
+                println!("[ocr] 识别结果（{} ms）：\n{}", t.elapsed().as_millis(), text);
+                let first = text.lines().next().unwrap_or("").trim().to_string();
+                if !first.is_empty() {
+                    let root = paths::data_root();
+                    match keys::find_item(&root, &first, "pve") {
+                        Some(v) => println!(
+                            "[ocr] 价格匹配：{} | 跳蚤 {} | 24h 均价 {} | 商人收购 {} 家",
+                            v["name"].as_str().unwrap_or("?"),
+                            v["flea"].to_string(),
+                            v["avg24"].to_string(),
+                            v["buy"].as_array().map(|a| a.len()).unwrap_or(0),
+                        ),
+                        None => println!("[ocr] 价格匹配：没有叫「{first}」的物品"),
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("[ocr] 识别失败：{e}");
+                std::process::exit(1);
+            }
+        }
+        std::process::exit(0);
+    }
+
+    // 任务截图流水线自检：cargo run -- --quest-shot-test <png> [trader|character]
+    if let Some(i) = std::env::args().position(|a| a == "--quest-shot-test") {
+        let Some(p) = std::env::args().nth(i + 1) else {
+            eprintln!("用法：--quest-shot-test <png 路径> [trader|character]");
+            std::process::exit(2);
+        };
+        let mode = std::env::args()
+            .nth(i + 2)
+            .unwrap_or_else(|| "trader".to_string());
+        let out = questshot::selftest(std::path::Path::new(&p), &mode);
+        println!("{out}");
+        std::process::exit(0);
+    }
+
+    let data_root = paths::data_root();
+    let app_data = paths::app_data_root();
+    if !data_root.join("maps-dump.json").is_file() {
+        eprintln!(
+            "[aquamap] 警告：{} 里没有 maps-dump.json，界面会没有地图。\
+             用环境变量 AQUAMAP_DATA 指向 Aquamap/data 目录。",
+            data_root.display()
+        );
+    }
+
+    let app_state = AppState::new(data_root, app_data);
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .manage(app_state)
+        .register_uri_scheme_protocol("app", |ctx, request| {
+            protocol::serve(&ctx.app_handle().clone(), request)
+        })
+        .invoke_handler(tauri::generate_handler![commands::api_call])
+        .on_window_event(|window, event| {
+            // 大地图：一失焦就关（和 Electron 版一致；否则整屏置顶窗口会挡住切回游戏）
+            if window.label() == "bigmap" {
+                if let tauri::WindowEvent::Focused(false) = event {
+                    let _ = window.close();
+                }
+            }
+        })
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let dump = handle.state::<AppState>().data_root.join("maps-dump.json");
+            match commands::load_maps(&handle) {
+                Ok(n) => println!("[aquamap] 地图索引已加载：{n} 张"),
+                Err(e) => eprintln!("[aquamap] 地图索引加载失败：{e}"),
+            }
+            if let Some(fetched) = maps::read_fetched_at(&dump) {
+                handle
+                    .state::<AppState>()
+                    .patch(&serde_json::json!({ "mapsVersion": fetched }));
+            }
+            // 恢复上次看的那张图（settings.lastMapId）；第一次打开落到中心区
+            {
+                let st = handle.state::<AppState>();
+                let last = settings::s(&st.settings.lock().unwrap(), "lastMapId").to_string();
+                let hit = {
+                    let guard = st.maps.read().unwrap();
+                    guard.as_ref().and_then(|m| {
+                        m.detail_by_id(&last)
+                            .or_else(|| m.detail_by_key("ground-zero"))
+                            .cloned()
+                    })
+                };
+                if let Some(d) = hit {
+                    let mid = d.get("id").cloned().unwrap_or(serde_json::Value::Null);
+                    let mkey = d.get("key").cloned().unwrap_or(serde_json::Value::Null);
+                    st.patch(&serde_json::json!({ "mapId": mid, "mapKey": mkey }));
+                }
+            }
+            watch::spawn(handle.clone());
+            questlog::spawn(handle.clone());
+            econ::spawn(handle.clone());
+            windows::spawn_pan_poller(handle.clone());
+            windows::spawn_input_poller(handle.clone());
+            windows::spawn_wheel_hook(handle.clone());
+            // 全局热键（F6 小地图 / F7 大地图…）与雷达窗口
+            hotkeys::register_all(&handle);
+            {
+                let st = handle.state::<AppState>();
+                let (radar_on, mini_visible) = {
+                    let cfg = st.settings.lock().unwrap();
+                    (
+                        settings::b(&cfg, "miniRadar", true),
+                        settings::b(&cfg, "miniVisible", true),
+                    )
+                };
+                if radar_on && mini_visible {
+                    windows::ensure_mini(&handle);
+                }
+            }
+            // 房间联机：设置里启用就直接连；本机服务端按 serverAutoStart 起
+            {
+                let st = handle.state::<AppState>();
+                let (auto_srv, srv_port, room_on) = {
+                    let cfg = st.settings.lock().unwrap();
+                    (
+                        settings::b(&cfg, "serverAutoStart", false),
+                        cfg.get("serverPort").and_then(|v| v.as_i64()).unwrap_or(8787),
+                        cfg.get("room")
+                            .and_then(|r| r.get("enabled"))
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                    )
+                };
+                if auto_srv {
+                    let res = server::start(srv_port as u16);
+                    println!(
+                        "[local] 自动启动服务端 -> {}",
+                        if res["ok"].as_bool().unwrap_or(false) { "OK" } else { "失败" }
+                    );
+                }
+                if room_on {
+                    room::apply(&handle);
+                }
+            }
+            // 验收 / 排错用：直接开某个窗口，省得手点
+            let args: Vec<String> = std::env::args().collect();
+            if args.iter().any(|a| a == "--open-library") {
+                windows::open_library(&handle, &serde_json::json!({}));
+            }
+            if args.iter().any(|a| a == "--open-bigmap") {
+                windows::ensure_bigmap(&handle);
+            }
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("Tauri 启动失败");
+}

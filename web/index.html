@@ -1,0 +1,723 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8" />
+  <title>淼图-Aqua Map</title>
+  <link rel="stylesheet" href="map.css" />
+</head>
+<body>
+  <!-- 启动兜底（用户 2026-11-25 报「打开就黑」）：主进程首次扫日志目录可能同步卡几十秒，
+       这期间 IPC 不响应、前端拿不到数据。先显示一行字，至少不是纯黑屏；map.js 起来后移除。 -->
+  <div id="boot-hint">正在加载…</div>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <h1>淼图-Aqua Map</h1>
+      <!-- 软件缩放倍率（用户 2026-11-26）：只缩放主窗口，方便年龄大的用户看清字 -->
+      <label class="ui-scale" title="软件缩放：整个界面的显示倍率（小地图有自己的大小设置，不受这里影响）">
+        <select id="set-ui-scale">
+          <option value="1">100%</option>
+          <option value="1.1">110%</option>
+          <option value="1.25">125%</option>
+          <option value="1.5">150%</option>
+        </select>
+      </label>
+      <button id="room-chip" class="room-chip hidden" title="房间联机状态（点击打开设置）">房间: 未联机</button>
+    </div>
+    <!-- 地图 / 楼层 挪到顶栏正中间（用户 2026-11-15：放右边不顺手） -->
+    <div class="topbar-center">
+      <!-- 卫星图只有一层时的说明（用户 2026-11-25）：放在「卫星图/抽象图」按钮左边，
+           立交桥/海岸线的瓦片源只有地面层，切到卫星图就只剩一层 -->
+      <span id="floor-hint" class="floor-hint hidden"></span>
+      <span id="render-mode-switch" class="render-mode hidden">
+        <button type="button" id="rm-sat" title="卫星图：原站的瓦片底图">卫星图</button>
+        <button type="button" id="rm-svg" title="抽象图：矢量地图（默认）">抽象图</button>
+      </span>
+      <label>地图
+        <select id="map-select"></select>
+      </label>
+      <label id="floor-picker" class="hidden">楼层
+        <select id="floor-select"></select>
+      </label>
+    </div>
+    <div class="controls">
+      <button id="btn-goon" title="三狗追踪：eftarkov 玩家最新上报（本地 / 线上）">三狗报告</button>
+      <button id="btn-mini" class="toggle" title="显示/隐藏圆形小地图">小地图雷达</button>
+      <button id="btn-legend" class="toggle active" title="标记点图例，可配置图钉显示">图例</button>
+      <button id="btn-quests" class="toggle active" title="任务栏：搜索/勾选任务，勾选的任务地点会画在地图上">任务栏</button>
+      <button id="btn-measure" class="toggle" title="尺子：在地图上点两点测距（Esc 取消）">尺子</button>
+      <button id="btn-import" title="从本地截图文件导入位置">导入截图</button>
+      <button id="btn-library" title="离线资料：物品与价格、弹药、藏身处、BOSS">资料库</button>
+      <!-- 大地图放在「设置」左边（用户 2026-12-01）：设置是最后一类操作，
+           大地图是看图的常用入口，不该排在设置后面。 -->
+      <button id="btn-bigmap" title="大地图：几乎全屏显示（快捷键 F7，Esc 关闭）">大地图</button>
+      <button id="btn-settings" title="高级设置">设置</button>
+      <button id="btn-about" title="关于：版本、原项目地址与功能简介">关于</button>
+    </div>
+    <!-- 手动标注工具条：常驻顶栏第二行（不悬浮在地图上；点工具即进入标注，「取消」/ Esc / 再点一次退出） -->
+    <div id="anno-bar" class="anno-bar">
+      <div class="anno-row">
+        <span class="anno-tag">标注</span>
+        <button class="anno-tool" data-tool="coord" title="坐标值：鼠标移动显示世界坐标，点一下复制（再点一次退出）">⌖ 坐标</button>
+        <button class="anno-tool" data-tool="pen" title="自由画笔：按住拖动">✎ 画笔</button>
+        <button class="anno-tool" data-tool="path" title="路径规划：点击加点，双击或回车结束">⌇ 路径</button>
+        <button class="anno-tool" data-tool="line" title="直线：按住拖动">／ 直线</button>
+        <button class="anno-tool" data-tool="arrow" title="箭头：按住拖动">➤ 箭头</button>
+        <button class="anno-tool" data-tool="ellipse" title="椭圆：拖出对角线；Shift 画正圆">◯ 椭圆</button>
+        <button class="anno-tool" data-tool="rect" title="矩形：从一个角拖到对角">▭ 矩形</button>
+        <button class="anno-tool" data-tool="erase" title="橡皮：点一下删掉那一笔">⌫ 橡皮</button>
+        <span id="anno-colors" class="anno-colors"></span>
+        <span id="anno-widths" class="anno-widths">
+          <button data-width="2" title="细">细</button>
+          <button data-width="4" class="active" title="中">中</button>
+          <button data-width="8" title="粗">粗</button>
+        </span>
+        <button id="anno-undo" title="撤销上一笔（Ctrl+Z）">撤销</button>
+        <button id="anno-clear" title="清空本图所有标注">清空</button>
+        <button id="anno-cancel" title="退出标注模式（Esc）：地图恢复拖动与自动居中" disabled>取消</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 沙箱崩溃兜底提示（用户 2026-11-26）：走了崩溃兜底（关沙箱）时才显示。
+       说明两件事：为什么小地图变方形、想恢复圆形该怎么做。可关闭，不影响功能。 -->
+  <div id="sandbox-banner" class="sandbox-banner hidden">
+    <span class="sb-icon">⚠</span>
+    <span class="sb-text">
+      <b>已自动进入兼容模式</b>：上次启动时显卡沙箱崩溃，程序关掉了沙箱，并把小地图切成方形
+      —— 不透明窗口下圆形雷达会在圆外露出一圈底色，方形正好填满。
+      <span class="sb-how">想恢复圆形雷达：更新显卡驱动 → 在显卡控制面板把本程序设为「高性能独显」→ 删除 <code>Aquamap_data\no-sandbox.flag</code> 后重启即可。</span>
+    </span>
+    <button type="button" id="sandbox-banner-close" title="关闭提示（不影响任何功能）">知道了</button>
+  </div>
+
+  <!-- 沙箱问题**仍未解决**时的横幅（用户 2026-12-01："假如沙箱依旧报错，在打开软件后出现横幅"）。
+       上面那条只在"兜底成功"时说明原因；这条是"兜底也没救回来"——必须让用户看见，
+       并且按原因给出**不同的下一步**（杀软白名单 / 走兼容启动 / 提工单带诊断）。
+       文案由 renderer/map.js 的 showSandboxTroubleBanner() 按 code 填写。 -->
+  <div id="sandbox-trouble-banner" class="sandbox-banner sb-danger hidden" role="alert">
+    <span class="sb-icon">⛔</span>
+    <span class="sb-text">
+      <b id="sb-trouble-title">沙箱问题仍未解决</b>
+      <span id="sb-trouble-body"></span>
+      <span class="sb-how" id="sb-trouble-how"></span>
+    </span>
+    <button type="button" id="sb-trouble-diag" title="打开诊断目录（把里面最新的文件夹发给开发者）">打开诊断</button>
+    <button type="button" id="sandbox-trouble-close" title="关闭提示（不影响任何功能）">知道了</button>
+  </div>
+
+  <!-- 顶栏下面那一块：左侧任务栏 / 中间地图 / 右侧图例。
+       两个浮窗挂在这一层（不是 body），所以永远贴在**顶栏（含常驻标注工具条那行）下沿**，
+       顶栏换几行都不会盖到标注工具条上 -->
+  <!-- 大地图专用头部（用户 2026-11-23）：地图名放大 + 楼层选择 -->
+  <div id="bigmap-head">
+    <span id="bigmap-name"></span>
+    <span id="bigmap-floors"></span>
+  </div>
+  <!-- 识物被禁用时按 F3 的横幅（用户 2026-11-26）：不能一直转圈，要明确告诉用户 -->
+  <div id="ocr-disabled-banner" class="sandbox-banner hidden">
+    <span class="sb-icon">⚠</span>
+    <span class="sb-text"><b>你已禁用识物</b>：请在「设置 → 功能开关」里打开识物，否则 F3 查价不可用。</span>
+    <button type="button" id="ocr-disabled-close" title="关闭提示">知道了</button>
+  </div>
+  <div id="workarea" class="workarea">
+    <main id="map-root">
+      <div id="empty-hint">
+        <p>等待游戏日志...</p>
+        <p class="sub">启动游戏后会自动识别你所在的图；局内按 <b id="hint-shot-key">你绑定的键</b> 即可在图上定位</p>
+      </div>
+      <div id="info-card" class="info-card hidden"></div>
+      <!-- 坐标值工具的小浮标：跟随鼠标，点地图复制 x,z（pointer-events:none 不吃事件） -->
+      <div id="coord-readout" class="coord-readout hidden"><b>坐标</b><span id="coord-value"></span><em id="coord-hint">点击复制</em></div>
+      <div id="measure-tip" class="measure-tip hidden">尺子：点击地图选择两点（Esc 取消）</div>
+    </main>
+
+    <aside id="quest-panel" class="quest-panel">
+      <div class="quest-head">
+        <span class="quest-title">任务</span>
+        <button id="quest-log-sync" class="quest-log-sync active" title="日志识别任务：默认开启。自动读游戏日志里的任务通知，按当前模式同步任务栏和任务线；点一下可暂停/恢复">日志识别任务</button>
+        <div class="quest-head-actions">
+          <button id="questline-open" title="任务线：把任务按系列（惩罚者 1→6、枪匠大师 1→13…）和前置关系串成一条条线。用「截图添任务」批量勾上任务栏里的任务后，会自动把每条线上已经做完的前几环勾成「已完成」，做完的自动收起来；每环都能手动「完成 / 取消」，整条线也能一键全部完成。">任务线</button>
+          <button id="story-open" title="剧情流程：10 条主线的全部步骤，勾选进度记在本机">剧情</button>
+          <button id="quest-shot-add" title="用游戏截图批量更新任务进度：角色→任务页只认任务名；商人→任务页按行底色判状态（进行中/已完成/不想做/失败）并同步任务线">截图添任务</button>
+          <button id="quest-reset" title="清空所有勾选">清空</button>
+          <button id="quest-close" title="收起任务栏">×</button>
+        </div>
+      </div>
+      <div class="quest-tools">
+        <input id="quest-q" type="search" placeholder="搜索任务 / 目标 / 商人" autocomplete="off" />
+        <div class="quest-chips">
+          <button class="chip active" id="qc-map" title="只显示当前地图有内容的任务">本图</button>
+          <button class="chip active" id="qc-loc" title="只显示能在地图上画出来的任务">有地点</button>
+          <button class="chip" id="qc-kill" title="只看有击杀区（刷怪区）的任务。地图上画不画，由图例「击杀区」那一项控制">击杀区</button>
+          <button class="chip" id="qc-checked" title="只看我自己勾选的任务">已勾</button>
+          <button class="chip" id="qc-peer" title="只看队友勾选的任务（两个筛选都开 = 只看都勾了的）">队友勾</button>
+          <!-- 注意这两个语义不一样（用户 2026-12-09 确认）：已完成 = 放出来并置顶；不想做/失败 = 只看那一类 -->
+          <span class="chip-pair">
+            <button class="chip" id="qc-done" title="显示全部任务，并把这些已完成的任务单独置顶（平时这类不进列表；和「不想做/失败」可以一起开）">已完成</button>
+            <button class="chip" id="qc-ignored" title="只看「不想做/失败」的任务（默认这类不进列表；打开后列表里只剩它们，也是撤销放弃的入口）">不想做/失败</button>
+          </span>
+          <button class="chip active" id="qc-group" title="按商人分组显示；关掉 = 所有任务平铺成一张大列表（行上会标出商人）">商人分组</button>
+        </div>
+        <div class="quest-selects">
+          <select id="quest-trader" title="按商人过滤"></select>
+          <select id="quest-level" title="按等级上限过滤">
+            <option value="0">不限等级</option>
+            <option value="10">≤ Lv10</option>
+            <option value="20">≤ Lv20</option>
+            <option value="35">≤ Lv35</option>
+            <option value="50">≤ Lv50</option>
+          </select>
+        </div>
+      </div>
+      <div id="quest-list" class="quest-list"></div>
+      <!-- 本图要带：把当前地图上已勾选任务要带的钥匙/物品汇总在面板最底端（常驻，不随列表滚动） -->
+      <div id="quest-carry" class="quest-carry hidden">
+        <div class="qcarry-head" id="qcarry-head" title="点一下收起/展开">
+          <span class="qcarry-title">本图要带</span>
+          <span id="qcarry-count" class="qcarry-count"></span>
+          <span id="qcarry-caret" class="qcarry-caret">▾</span>
+        </div>
+        <div id="qcarry-body" class="qcarry-body"></div>
+      </div>
+      <div class="quest-foot">
+        <span id="quest-stat">未加载</span>
+      </div>
+    </aside>
+
+    <aside id="legend-panel" class="legend-panel">
+      <div class="legend-head">
+        <span title="左侧勾选 = 显示该类；Aa = 只留图标不显示文字">标记点图例</span>
+        <div class="legend-actions">
+          <button id="legend-all" title="所有大类全部显示">全开</button>
+          <button id="legend-none" title="所有大类全部隐藏">全关</button>
+          <button id="legend-close">×</button>
+        </div>
+      </div>
+      <div id="legend-body" class="legend-body"></div>
+    </aside>
+  </div>
+
+  <aside class="statusbar">
+    <span id="st-map">地图: -</span>
+    <span id="st-mode" title="跳蚤价格按此模式显示（设置里可锁定）">模式: -</span>
+    <span id="st-source">识别: -</span>
+    <span id="st-floor">楼层: -</span>
+    <span id="st-pos">位置: -</span>
+    <span id="st-heading">朝向: -</span>
+    <span id="st-log">日志: -</span>
+    <span id="st-shot">截图: -</span>
+    <span id="st-autoshot" class="hidden">自动截图: -</span>
+    <span id="st-boss">Boss: -</span>
+    <span id="st-exfil">最近撤离: -</span>
+  </aside>
+
+  <dialog id="settings-dialog">
+    <form method="dialog" class="settings-form">
+      <h2>高级设置<span class="settings-top-actions">
+        <button type="button" id="settings-about">关于</button>
+        <button value="close" id="settings-close">关闭</button>
+      </span></h2>
+      <p class="settings-live">改动<b>即时生效</b>、自动记住；文本框在回车或点到别处时生效。</p>
+      <!-- 游戏模式：**放最上面**。日志认不出赛季（PVPS）时这是唯一的开关，
+           以前埋在「提示与行为」中间，用户原话（2026-11-12）："设置里面加一个模式选择按钮，放在最上面"。
+           按钮只是下面那个 select 的外衣 —— 存盘 / 即时生效 / 主进程广播仍走 settings-live 那条老路，
+           别在这里另开一条写配置的通路。 -->
+      <!-- 游戏模式 + 功能开关：并排两列（用户 2026-11-26「功能开关放在游戏模式右方」） -->
+      <div class="settings-row2">
+      <section class="settings-mode" id="set-mode-bar">
+        <div class="settings-mode-head">
+          <h3>游戏模式</h3>
+          <span id="set-game-mode-now" class="settings-mode-now"></span>
+        </div>
+        <div class="mode-switch" role="group" aria-label="游戏模式（跳蚤价格按此显示）">
+          <button type="button" class="mode-btn" data-mode="auto" title="读游戏日志自动判断（Session mode）；日志认不出时默认 PVE">自动（默认 PVE）</button>
+          <button type="button" class="mode-btn" data-mode="pve" title="PVE（离线）价格">PVE</button>
+          <button type="button" class="mode-btn" data-mode="regular" title="PVP（常规）价格">PVP</button>
+          <button type="button" class="mode-btn" data-mode="pvps" title="PVP 赛季价格：赛季角色是独立跳蚤市场，价格和常规 PVP 不一样">PVPS</button>
+        </div>
+        <div class="hint">三种模式的<b>任务进度、藏身处等级分开存储</b>，<b>跳蚤价格对应版本</b>。</div>
+        <!-- 真正的配置项（settings-live 认这个 select）。按钮点一下就改它 + 派发 input -->
+        <select id="set-game-mode" hidden>
+          <option value="auto">自动（读游戏日志 Session mode；认不出时默认 PVE）</option>
+          <option value="pve">PVE</option>
+          <option value="regular">常规 PVP</option>
+          <option value="pvps">PVP 赛季（PVPS）</option>
+        </select>
+      </section>
+
+      <!-- 功能开关（用户 2026-11-26）：三个大件，各自标明能省多少。
+           「小地图」复用原来的 set-mini-radar 总开关（原位置那个独立勾选框已移到这里），
+           所以主进程 / 渲染层那套 miniRadar 逻辑一行都不用改。 -->
+      <section class="settings-card" id="set-features">
+        <h3>功能开关</h3>
+        <label class="row"><input type="checkbox" id="set-mini-radar" /> 小地图</label>
+        <div class="hint">关掉省 <b>150–250 MB 内存</b>、<b>3–8% CPU</b></div>
+        <div class="hint" id="set-mini-radar-off" hidden>雷达已停用：小地图窗口、F6 开关、定位自动居中、匹配自动打开都不会生效。</div>
+
+        <label class="row"><input type="checkbox" id="set-ocr-enabled" /> 识物（含资料库刷新）</label>
+        <div class="hint">关掉省约 <b>300 MB 内存</b>（不再加载 OCR 模型）</div>
+      </section>
+      </div>
+
+      <div class="settings-grid">
+        <section class="settings-card room-card">
+          <h3>房间（联机）<span id="room-state" class="room-state off">未联机</span></h3>
+          <label class="row"><input type="checkbox" id="set-room-enabled" /> 启用房间：和队友互相看到位置与标注（<b>默认关</b>）</label>
+          <label>服务器地址 <input id="set-room-url" type="text" placeholder="例如 192.168.1.10 或 wss://room.example.com" /></label>
+          <div class="room-row">
+            <label>端口 <input id="set-room-port" type="number" min="1" max="65535" /></label>
+            <label>房间号 <input id="set-room-id" type="text" placeholder="你们商量的暗号，知道的人就能进" /></label>
+          </div>
+          <div class="room-row">
+            <label>口令 <input id="set-room-pass" type="text" placeholder="可留空" /></label>
+            <label>昵称 <input id="set-room-nick" type="text" maxlength="16" placeholder="地图上显示第一个字 + 朝向" /></label>
+          </div>
+          <label class="row"><input type="checkbox" id="set-room-pos" /> 共享我的定位（按截图键时更新，带轨迹）</label>
+          <label class="row"><input type="checkbox" id="set-room-anno" /> 共享我画的标注</label>
+          <label class="row"><input type="checkbox" id="set-room-quests" /> 共享我勾选的任务</label>
+          <div class="room-actions">
+            <button type="button" id="room-test">测试连接</button>
+            <button type="button" id="room-connect">加入房间</button>
+            <button type="button" id="room-disconnect">离开房间</button>
+            <span id="room-hint" class="room-hint"></span>
+          </div>
+          <div class="hint">位置是"你按 <b id="room-shot-key">Print Screen</b> 那一刻"的定位，所以队友看到的是你最近一次截图的位置与去向。
+            地址、房间号、口令、昵称在<b>回车或点到别处</b>时写入，
+            写完点「加入房间」即可。</div>
+          <div class="server-box">
+            <h4>在本机开房<span class="server-role">（你当主机，朋友连你）</span></h4>
+            <label class="row"><input type="checkbox" id="set-server-auto" /> 启动应用时自动开房</label>
+            <div class="room-row">
+              <label>服务端端口 <input id="set-server-port" type="number" min="1" max="65535" /></label>
+              <div class="room-actions">
+                <button type="button" id="server-start">启动服务端</button>
+                <button type="button" id="server-stop">停止</button>
+              </div>
+            </div>
+            <div id="server-state" class="room-hint">未启动</div>
+            <div id="server-addr" class="hint"></div>
+            <pre id="server-log" class="server-log" hidden></pre>
+            <div class="hint">服务端就跑在这个应用里，不用另装东西。起来之后：
+              同一局域网的朋友在「服务器地址」填上面那行内网地址；走内网穿透的填节点域名 + 公网端口。
+              <b>你自己这台机器填 127.0.0.1</b> 即可。</div>
+          </div>
+        </section>
+        <section class="settings-card">
+          <h3>目录</h3>
+          <label>游戏日志目录 <input id="set-logs" type="text" /><span id="set-logs-bad" class="logs-bad" hidden>游戏日志目录错误或为空</span></label>
+          <div class="hint warn" id="set-logs-need" hidden>需要手动设置（没找到游戏日志目录 build\Logs）</div>
+          <div class="dir-row">
+            <button type="button" id="set-logs-pick" title="选择文件夹（即时生效）">选择文件夹…</button>
+            <button type="button" id="set-logs-open" title="在资源管理器里打开这个目录">打开文件夹</button>
+          </div>
+          <label>截图目录 <input id="set-shots" type="text" /></label>
+          <div class="dir-row">
+            <button type="button" id="set-shots-pick" title="选择文件夹（即时生效）">选择文件夹…</button>
+            <button type="button" id="set-shots-open" title="在资源管理器里打开这个目录">打开文件夹</button>
+          </div>
+          <div class="hint">日志目录用来识别进图与地图，截图目录用来读坐标。手输路径在<b>回车</b>或点到别处时生效。</div>
+
+          <!-- 日志识别任务（用户 2026-12-01 要求）：控件从任务栏挪一份到这里，
+               换目录的时候顺手就能开/关、重读、标记转生，不用再跑回任务栏。 -->
+          <hr class="sec-split" />
+          <div class="ql-ctl">
+            <button type="button" id="set-log-sync" class="ql-sync active" title="日志识别任务：自动读游戏日志里的任务通知来同步任务栏和任务线。点一下可暂停/恢复">日志识别任务：开</button>
+            <button type="button" id="set-log-refresh" title="立刻重新扫一遍日志（换过目录、改过文件后点这个）">重新读取</button>
+            <button type="button" id="set-log-prestige" title="你转生过：让软件不再读转生之前的任务通知">我转生了</button>
+            <!-- 「我没转生」（用户 2026-12-02）：只有**真的检测到转生**才出现。
+                 点它是告诉软件"你判断错了" —— 撤销切点，并记住这次判断，以后不再问。 -->
+            <button type="button" id="set-log-not-prestige" class="ql-deny" hidden title="软件判断错了：我其实没转生。会撤销转生切点，并记住这次判断不再提示">我没转生</button>
+          </div>
+          <div class="hint" id="set-log-state">正在读取…</div>
+          <!-- 识别到转生时才显示（用户 2026-12-01）：说清"现在只认哪个时间之后的日志"，
+               否则用户会以为软件漏读了一堆任务。 -->
+          <div class="hint" id="set-log-cutoff" hidden></div>
+          <div class="hint">识别是<b>增量</b>的：日志没新内容就一个字节都不读，接了/交了任务才读新增的那一小段。</div>
+        </section>
+
+        <section class="settings-card" data-sec="hotkeys">
+          <h3>快捷键设置</h3>
+          <label class="row">快捷键
+            <input id="set-ocr-hotkey" type="text" placeholder="F3" style="width:170px" />
+            <button type="button" id="set-ocr-capture" title="点这里，然后按下你想用的组合键">按下按键捕获</button>
+          </label>
+          <div class="hint" id="set-ocr-hint"></div>
+          <div class="hint">把鼠标停在物品名上按这个键：截取光标上方一小块区域做 OCR，查跳蚤价 / 24h 均价 / 收购价 / 最低买价。</div>
+          <hr class="sec-split" />
+          <label class="row"><input type="checkbox" id="set-autoshot" /> 启用定时自动截图（<b>默认开</b>）</label>
+          <label class="row">开关快捷键 <input id="set-autoshot-hotkey" type="text" placeholder="F4" style="width:150px" />
+            <button type="button" id="set-autoshot-hotkey-capture" title="点这里，然后按下你想用的键（F4 / Alt+S …）">按下按键捕获</button>
+          </label>
+          <div class="hint" id="set-autoshot-hotkey-hint"></div>
+          <label class="row">间隔(秒) <input type="number" id="set-autoshot-interval" min="1" max="600" step="1" style="width:90px" /></label>
+          <label class="row">截图键 <input type="text" id="set-autoshot-key" placeholder="PrintScreen 或 Ctrl+Shift+P" style="width:150px" />
+            <button type="button" id="set-autoshot-capture" title="点这里，然后按下你在游戏里用的截图键（支持组合键与鼠标侧键）">按下按键/组合键捕获</button>
+          </label>
+          <div class="hint" id="set-autoshot-hint"></div>
+          <div class="hint">定位只能来自游戏写出的带坐标截图，所以这个功能是<b>替你有节奏地按一次游戏截图键</b>：
+            只在你<b>局内</b>且<b>游戏窗口在最前面</b>时按；连续 3 次没拿到新坐标会冷却 60 秒再试（一直没效果就检查截图键）。</div>
+          <hr class="sec-split" />
+          <label class="row">大地图快捷键 <input id="set-bigmap-hotkey" type="text" placeholder="F7" style="width:150px" />
+            <button type="button" id="set-bigmap-hotkey-capture" title="点这里，然后按下你想用的键（默认 F7）">按下按键捕获</button>
+          </label>
+          <div class="hint">按一下几乎全屏打开地图（和主界面操作一致），再按一下或 Esc 关闭。</div>
+          <label class="row"><input type="checkbox" id="set-bigmap-resident" /> 大地图常驻内存（<b>更快，占约 200MB</b>）</label>
+          <div class="hint">不勾：每次按快捷键都新建窗口重新加载地图，按下到地图真正能用约 <b>0.4 秒</b>，关掉就释放内存。<br />勾上：窗口建一次一直留着，再按只是显示/隐藏，约 <b>0.01 秒</b>就出来，代价是常驻约 200MB 内存（隐藏时不占 CPU）。</div>
+          <hr class="sec-split" />
+          <div class="fitness-head">
+            <label class="row" style="margin:0"><input type="checkbox" id="set-fitness-enabled" /> 启用自动健身宏（<b>默认关</b>）</label>
+            <button type="button" id="set-fitness-delays" class="fitness-delay-btn" title="编辑 15 次左键的延迟">更改延迟</button>
+          </div>
+          <div class="hint bad fitness-risk">⚠ 宏有轻微封禁风险：EFT 规则禁止用宏/自动化代替玩家操作。</div>
+          <label class="row">按住快捷键 <input id="set-fitness-hotkey" type="text" placeholder="F9" style="width:150px" />
+            <button type="button" id="set-fitness-hotkey-capture" title="点这里，然后按下你想用的键（默认 F9，只支持单键）">按下按键捕获</button>
+          </label>
+          <div class="hint" id="set-fitness-hotkey-hint"></div>
+          <div class="hint">面对健身器材，按住 <b id="fit-desc-key">F9</b>。
+            软件默认的延迟<b class="fit-warn">不准确</b>，请自行调整（点上面的「更改延迟」）。</div>
+        </section>
+        <section class="settings-card">
+          <h3>定位与显示</h3>
+          <label class="row row-check"><input type="checkbox" id="set-auto-zoom" /> 定位自动缩放：捕获位置后自动缩放到合适大小（你手动调过倍率的地图不受影响）</label>
+          <label class="row row-check"><input type="checkbox" id="set-task-colors" /> 任务颜色区分：同一张图多个已勾选、有地点的任务用不同颜色</label>
+          <label class="row">其它楼层的标记
+            <select id="set-offfloor" title="物资箱/标记不在当前楼层时怎么画">
+              <option value="all">全部显示</option>
+              <option value="ghost">虚线淡显（看得到，灰一点）</option>
+              <option value="hide">隐藏</option>
+            </select>
+          </label>
+          <div class="hint">物资箱（保险箱、银行保险箱…）的悬浮提示会写它在几楼。
+            选「虚线淡显」时，别的楼层的箱子会以淡色 + 虚线圈画出来 —— 知道那儿有，但不会误以为是本层；
+            选「全部显示」不按楼层过滤，所有楼层的标记都画出来。</div>
+          <label class="row"><input type="checkbox" id="set-auto-floor" /> 自动切换地图图层：根据玩家高度自动切换楼层</label>
+          <label class="row">地图透明度 <input type="range" id="set-map-opacity" min="0.2" max="1" step="0.05" /></label>
+          <label class="row">任务区域透明度 <input type="range" id="set-quest-opacity" min="0.05" max="0.6" step="0.01" /></label>
+          <label class="row">标记大小 <input type="range" id="set-marker-scale" min="0.4" max="3" step="0.1" /></label>
+          <label class="row">图标最小大小 <input type="range" id="set-marker-min" min="2" max="40" step="1" /></label>
+          <label class="row">图标最大大小 <input type="range" id="set-marker-max" min="8" max="120" step="1" /></label>
+          <div class="hint">缩小时图标不小于"最小大小"，放大时不超过"最大大小"，避免看不见或挡地图。
+            地名文字也受这两个值约束：下限取"最小大小"（不低于 8px），上限是"最大大小"的 3 倍。</div>
+          <label class="row">图标与地名文字大小 <input type="range" id="set-label-scale" min="0.1" max="4" step="0.1" /></label>
+          <label class="row">图标名字大小 <input type="range" id="set-marker-label-scale" min="0.4" max="3" step="0.1" /></label>
+          <div class="hint">地图上所有文字（标记名字、地名、撤离点名字）一起缩放。嫌挡地图就调小；
+            想让文字随缩放继续变大，把"图标最大大小"调高。</div>
+        </section>
+        <section class="settings-card">
+          <h3>藏身处设施等级</h3>
+          <div class="hint">填你<b>现在建到的等级</b>：OCR 查价浮窗里的「藏身处」需求只会提示<b>还没建到的那一级</b>要什么材料，
+            已经建好的不再刷屏。<b>0 = 没建</b>（那一级会照常提示）。</div>
+          <div id="set-hideout-levels" class="hideout-levels">正在载入…</div>
+        </section>
+
+        <section class="settings-card">
+          <h3>提示与行为</h3>
+          <label class="row"><input type="checkbox" id="set-sound" /> 声音提示：只用于战局节奏（开始匹配 / 匹配到了 / 进图倒计时最后几秒）</label>
+          <label class="row">进图倒计时提示：最后 <input type="number" id="set-alert-lead" min="1" max="10" step="1" style="width:70px" /> 秒开始响</label>
+          <div class="hint">三个提示时刻都读自游戏日志；<b>截图定位、队友位置、换图都不会响</b>。</div>
+          <label class="row"><input type="checkbox" id="set-goon-alert" /> 三狗提醒（仅 PVE）：开始匹配时按 eftarkov 追踪网站的最新上报提示</label>
+          <div class="hint">只对海关 / 森林 / 灯塔 / 海岸线生效；PVP 和赛季服不做这个提醒。</div>
+          <label class="row"><input type="checkbox" id="set-auto-delete" /> 自动删除截图文件：读取坐标后删除对应文件</label>
+          <div class="hint"><b style="color:#f87171">强烈建议开启</b>，否则会不知不觉占用很多空间。</div>
+          <label class="row"><input type="checkbox" id="set-minimize-to-tray" /> 关闭窗口时最小化到系统托盘（默认关）</label>
+          <div class="hint">开启后点右上角 × 只是藏到托盘，程序继续运行；点托盘图标恢复，右键托盘图标可退出。关闭则不勾选，点 × 直接退出。</div>
+        </section>
+        <section class="settings-card">
+          <h3>圆形小地图雷达</h3>
+
+            <label class="row">小地图开关快捷键 <input id="set-mini-hotkey" type="text" placeholder="F6" style="width:150px" />
+              <button type="button" id="set-mini-hotkey-capture" title="点这里，然后按下你想用的键（默认 F6）">按下按键捕获</button>
+            </label>
+            <div class="hint" id="set-mini-hotkey-hint"></div>
+            <div class="hint">按一下开/关悬浮小地图雷达，和主界面「小地图雷达」按钮一样。</div>
+          <label class="row"><input type="checkbox" id="set-mini-size-keys" /> 启用 = / - 调节雷达大小</label>
+          <label class="row">雷达变大 <input id="set-mini-size-up" type="text" placeholder="=" style="width:110px" />
+            <button type="button" id="set-mini-size-up-capture">捕获</button>
+          </label>
+          <label class="row">雷达变小 <input id="set-mini-size-down" type="text" placeholder="-" style="width:110px" />
+            <button type="button" id="set-mini-size-down-capture">捕获</button>
+          </label>
+          <div class="hint">默认是<b>主键盘 0 右边那两个键（= 和 -）</b>，按一下变 20px（和 Alt+滚轮同一个步长）。</div>
+            <div id="mini-settings-body">
+              <label class="row"><input type="checkbox" id="set-mini" /> 显示小地图</label>
+              <!-- 多显示器（用户 2026-11-26）：指定小地图固定显示在哪个屏幕 -->
+              <label class="row">显示在
+                <select id="set-mini-display">
+                  <option value="">跟随窗口位置（默认）</option>
+                </select>
+              </label>
+              <div class="hint">接了多个显示器时，可以让小地图固定在某一个屏幕上（换屏/分辨率变化后仍回到这个屏）。</div>
+              <label class="row">整体透明度 <input type="range" id="set-mini-opacity" min="0.2" max="1" step="0.05" /></label>
+              <label class="row">雷达窗口大小 <input type="range" id="set-mini-size" min="180" max="560" step="10" /></label>
+              <label class="row">雷达形状 <select id="set-mini-shape"><option value="circle">圆形</option><option value="square">方形</option></select></label>
+              <label class="row"><input type="checkbox" id="set-mini-auto-center" /> 定位后自动居中到玩家（默认开）</label>
+              <label class="row"><input type="checkbox" id="set-auto-show-map" /> 开始匹配自动打开小地图、一局结束自动关闭（开启后由软件接管开关）</label>
+            </div>
+          </div>
+
+        </section>
+
+      </div>
+
+      <!-- 更新（用户 2026-12-01 定稿）：**一排**，贴在设置页最下面，只留三样 ——
+           版本号 / 检查更新 / 打开发布页。
+           「启动时自动检查」「接收预发布」两个开关已从界面移除；配置项还在
+           （settings.json 的 autoUpdateCheck / autoUpdatePrerelease，默认 开 / 关），
+           主进程照旧读它们，手改配置文件仍然生效。
+           「下载并安装」平时 hidden，只有真发现新版本时才出现 —— 它不是常驻控件。
+           更新说明（#upd-notes）留在下面单独一块：它只在有新版时出现，塞进这一排会把行撑高。 -->
+      <div class="settings-update-bar" data-sec="update">
+        <span id="upd-current" class="upd-current">当前版本 -</span>
+        <span id="upd-status" class="hint" role="status"></span>
+        <button type="button" id="upd-check" title="立刻检查一次（会联网）">检查更新</button>
+        <button type="button" id="upd-download" hidden>下载并安装</button>
+        <button type="button" id="upd-page" title="在浏览器里打开发布页，自己下载">打开发布页</button>
+      </div>
+      <div id="upd-notes" class="upd-notes" hidden></div>
+    </form>
+  </dialog>
+
+  <dialog id="fitness-delays-dialog" class="fitness-delays-dialog">
+    <form method="dialog" class="settings-form" id="fitness-delays-form">
+      <h2>健身宏延迟（毫秒）</h2>
+      <div class="hint">按完 F 后，每次点左键前等待的时间。共 15 个，顺序对应第 1~15 次左键。修改后立即生效。</div>
+      <div id="fitness-delay-grid" class="fitness-delay-grid"></div>
+      <div class="hint bad" id="fitness-delays-hint" hidden></div>
+      <div class="dialog-actions">
+        <button type="button" id="fitness-delays-reset" class="dialog-left">恢复默认</button>
+        <button type="button" id="fitness-delays-cancel">关闭</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="about-dialog">
+    <form method="dialog" class="about-form">
+      <h2>关于</h2>
+      <div class="about-title">
+        <span class="brand-dot"></span>
+        <b>淼图-Aqua Map</b>
+        <span id="about-ver" class="about-ver">v-</span>
+        <span id="about-build" class="about-build"></span>
+      </div>
+      <p class="about-desc">《逃离塔科夫》的第三方地图辅助工具，在开源原项目的基础上二次开发得到。</p>
+      <ul class="about-feats">
+        <li><b>日志识图</b>：启动游戏后会自动识别你所在的图；局内按 <b>你绑定的键</b> 即可在图上定位</li>
+        <li><b>悬浮小地图</b>：可拖动的圆形雷达置顶在游戏上，滚轮缩放、Ctrl 拖动平移、支持点击穿透</li>
+        <li><b>标记与图例</b>：撤离点 / Boss / 钥匙锁 / 物资箱等分类开关，还能按大类只留图标不显示文字</li>
+        <li><b>任务清单</b>：搜索勾选任务，把目标地点画在地图上，并查看中文任务描述、攻略与截图</li>
+        <li><b>资料库</b>：离线查物品价格、弹药、防具、钥匙、藏身处与制作 / 交换、BOSS</li>
+        <li><b>手动标注</b>：坐标值 / 画笔 / 路径 / 直线 / 箭头 / 椭圆 / 矩形，按地图保存（坐标工具：移动看世界坐标，点击复制）</li>
+        <li><b>房间联机</b>：填自己的服务器地址，和队友互看位置与标注（可选）</li>
+      </ul>
+      <div class="about-row">
+        <span class="about-label">本项目地址</span>
+        <a id="about-myrepo" href="https://github.com/Watermiao1/Aquamap">github.com/Watermiao1/Aquamap</a>
+      </div>
+      <div class="about-row">
+        <span class="about-label">原项目地址</span>
+        <a id="about-repo" href="https://github.com/NepPure/tarkov-offline-map">github.com/NepPure/tarkov-offline-map</a>
+      </div>
+      <div class="about-row">
+        <span class="about-label">QQ 群</span>
+        <span><b id="about-qq">1048014387</b> · 可以获得最新的版本，也能来跟我交流</span>
+      </div>
+      <div class="about-row">
+        <span class="about-label">赞助</span>
+        <span>如果这个工具帮到了你，可以来
+          <a id="about-ifdian" href="https://ifdian.net/a/Water_miao">爱发电支持一下</a>
+          —— 服务器和域名都靠这两块钱撑着</span>
+      </div>
+      <div class="about-row">
+        <span class="about-label">内容来源</span>
+        <span>地图与物品资料来自 <a id="about-tarkovdev" href="https://tarkov.dev">tarkov.dev</a>；
+          任务描述、攻略与截图来自 <a id="about-wiki" href="https://www.eftarkov.com">逃离塔科夫中文Wiki</a></span>
+      </div>
+      <p class="about-note">默认不联网：不填房间服务器地址就不会发起任何网络请求。
+        本项目与 Battlestate Games 无关，游戏素材版权归 Battlestate Games 所有；
+        攻略与截图版权归原站与原作者所有，本项目开源非商业。</p>
+      <div class="dialog-actions">
+        <button value="ok" id="about-ok">知道了</button>
+      </div>
+    </form>
+  </dialog>
+
+
+
+  <!-- 转生确认（用户 2026-11-22）：**只在检测到转生时**单独弹，不再混进「日志识别任务」的风险提示。
+       四个选项：取消（这次不开识别） / 不删除继续识别 / 只读取转生后日志 / 删除转生前日志（谨慎）。 -->
+  <dialog id="prestige-dialog" class="qls-dialog prestige-dialog">
+    <form method="dialog">
+      <h2>检测到你转生过</h2>
+      <!-- 结论放最上面（用户 2026-12-01）：先看清"哪一刻转的、转了几次"，
+           再往下才是"要不要删日志"这些选择。 -->
+      <dl class="prestige-facts">
+        <div><dt>转生时间</dt><dd id="prestige-when">—</dd></div>
+        <div><dt>转生次数</dt><dd id="prestige-count">—</dd></div>
+        <div id="prestige-hist-row" hidden><dt>历次转生</dt><dd id="prestige-hist">—</dd></div>
+      </dl>
+      <p class="prestige-text" id="prestige-text"></p>
+      <p class="prestige-beta-note" id="prestige-beta-note">
+        <b>注意：转生识别目前是测试版，不一定生效。</b>请<b>不要</b>选择「删除转生前日志」——
+        万一识别错了，那份日志就找不回来了。需要只认转生后的进度，选「只读取转生后日志」即可，它不动任何文件。
+      </p>
+      <ul class="qls-list prestige-list">
+        <li><b>不删除继续识别</b>：什么都不动，照常识别。转生前的通知还在，旧任务会被当成「进行中」。</li>
+        <li><b>只读取转生后日志</b>：不动任何文件，软件不再读转生前的通知（推荐）。</li>
+        <li><b>删除转生前日志（暂不可用）</b>：会把转生之前的会话文件夹从硬盘删掉，<strong style="color:#f87171">不可恢复</strong>。识别还是测试版，这一项已禁用；请用上面的「只读取转生后日志」。</li>
+      </ul>
+      <div class="prestige-manual" id="prestige-manual" hidden>
+        <!-- 精确到分钟（step=60）：转生这种事没必要精确到秒，多一位反而难填（用户 2026-12-01） -->
+        <label>转生时间 <input type="datetime-local" id="prestige-time" step="60" /></label>
+        <button type="button" id="prestige-time-ok" class="primary">用这个时间</button>
+        <!-- 转生过多次时，这里会列出历次时间，点一下直接填进上面（用户 2026-12-01） -->
+        <div class="prestige-picks" id="prestige-picks" hidden></div>
+      </div>
+      <div class="dialog-actions prestige-actions">
+        <button value="cancel">取消</button>
+        <button value="keep">不删除继续识别</button>
+        <button value="cutoff" class="primary">只读取转生后日志</button>
+        <button value="delete" class="danger">删除转生前日志（谨慎）</button>
+        <button type="button" id="prestige-manual-btn">手动选择转生时间</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 截图添加任务：角色页只认名字（状态恒为进行中），商人页按行底色判状态 -->
+  <dialog id="quest-shot-dialog">
+    <div class="qs-wrap">
+      <h2>截图添加任务</h2>
+      <div class="qs-modes" role="group" aria-label="截图来源">
+        <button type="button" class="qs-mode active" data-qs-mode="character">角色 → 任务</button>
+        <button type="button" class="qs-mode" data-qs-mode="trader">商人 → 任务</button>
+      </div>
+      <p class="qs-lead" id="qs-lead-character">切到 <b>角色 → 任务</b> 那一栏，让任务列表露出来，
+        然后在游戏里按 <b id="qs-shot-key">Print Screen</b> 截图，图片会一张张出现在下面
+        （不限张数；列表长就滚着截，别重叠太多）。这一栏状态只会是「进行中」，认出来的任务加进任务栏。</p>
+      <p class="qs-lead" id="qs-lead-trader" hidden>切到 <b>商人 → 任务</b> 那一栏，把左侧任务列表整列截下来（不限张数，滚着截）。
+        按行底色判状态：<i class="qs-dot qs-dot-active"></i>棕 = 正在做
+        <i class="qs-dot qs-dot-done"></i>蓝 = 已完成
+        <i class="qs-dot qs-dot-failed"></i>纯黑 = 不想做/失败
+        <i class="qs-dot qs-dot-locked"></i>暗红带锁 = 未解锁（跳过，不识别也不改进度）
+        <i class="qs-dot qs-dot-selected"></i>白 = 选中的那条（看最右上角的文字判断）。
+        切换模式会清空下面已收的截图。</p>
+      <p class="qs-lead">识别结果会同步到任务栏和任务线；认不准的行不会动，宁可不加也不加错。点「撤销」可全部退回。</p>
+      <div id="qs-grid" class="qs-grid"></div>
+      <div id="qs-status" class="qs-status"></div>
+      <div class="qs-actions">
+        <button type="button" id="qs-cancel">取消</button>
+        <button type="button" id="qs-ok">确定</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 任务线（questline）：按前置关系画连线图（收藏家这种汇合点能看到好几条前置汇进来）。
+       勾选 = 已完成，存 settings.quests.done；「截图添任务」勾上的任务（= 任务栏里还在的）
+       会自动把每条线上"已经做完的前几环"勾上，进度记在本机 -->
+  <dialog id="questline-dialog">
+    <div class="ql-wrap">
+      <div class="ql-head">
+        <h2>任务线</h2>
+        <span id="ql-count" class="ql-count"></span>
+        <input id="ql-q" type="search" placeholder="搜索任务（会带出它的前置和后继）" autocomplete="off" />
+        <div class="ql-views" role="group" aria-label="视图切换">
+          <button type="button" id="ql-view-list" class="ql-seg" title="列表：一条线一条线地看，挨个打勾最顺手（默认）">列表</button>
+          <button type="button" id="ql-view-graph" class="ql-seg" title="连线图：左→右按前置顺序排，箭头指向前置完成之后才能接的任务">连线图</button>
+        </div>
+        <div class="ql-filters" role="group" aria-label="任务线显示选项">
+          <button type="button" id="ql-hidedone" class="ql-chip" title="把已完成的环节从列表里收起来、从连线图里摘掉（整条线做完就整条收起）；关掉就能看到全部">隐藏已完成</button>
+          <button type="button" id="ql-single" class="ql-chip" title="列表：把只有一步的孤立任务也列出来；连线图：把没有前置/后继的任务也画出来（默认不画，它们连不出线）">单步任务</button>
+          <button type="button" id="ql-reset" class="ql-chip" title="清空所有「已完成」勾选和「不想做/失败」标记">重置</button>
+          <button type="button" id="ql-shot" class="ql-chip" title="用游戏截图更新任务进度：角色→任务页只认名字，商人→任务页按行底色判状态（进行中/已完成/不想做/失败），结果同步到任务栏和任务线">截图添任务</button>
+        </div>
+        <button type="button" id="ql-close" title="关闭">×</button>
+      </div>
+      <!-- 连线图：边用 SVG 画在底层，节点用 HTML 绝对定位（省略号/悬浮态交给 CSS） -->
+      <div id="ql-graph" class="ql-graph hidden">
+        <div class="qg-viewport" id="qg-viewport">
+          <div class="qg-space" id="qg-space">
+            <div class="qg-canvas" id="qg-canvas"></div>
+          </div>
+        </div>
+        <div class="qg-bar" id="qg-bar"></div>
+      </div>
+      <div id="ql-list" class="ql-list"></div>
+    </div>
+  </dialog>
+
+  <!-- 剧情（storyline）：数据来自 data/storylines.json（eftarkov 剧情页离线快照）。
+       列表 → 点开看全部步骤，勾选进度存 settings.story.checked -->
+  <!-- 三狗追踪提醒（用户 2026-11-22，仅 PVE）：匹配/进图时按 eftarkov 最新上报提示 -->
+  <dialog id="goon-alert" class="goon-alert-dialog">
+    <div class="goon-alert-body">
+      <h2 id="goon-alert-title">三狗可能在此处…</h2>
+      <p class="goon-alert-sub" id="goon-alert-sub"></p>
+      <div class="goon-alert-list" id="goon-alert-list"></div>
+      <p class="goon-alert-note">数据来自 eftarkov 玩家上报，仅供参考。PVE <b>线上</b>模式因为预创建房间，三狗可能同时刷在多张图。</p>
+      <div class="dialog-actions">
+        <button type="button" id="goon-alert-refresh" hidden>刷新</button>
+        <button type="button" id="goon-alert-never">不再提示</button>
+        <button type="button" id="goon-alert-enable" hidden title="重新开启开始匹配时的三狗提醒">打开提示</button>
+        <button type="button" id="goon-alert-ok" class="primary">确认</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="story-dialog">
+    <div class="story-wrap">
+      <div class="story-head">
+        <h2>剧情</h2>
+        <span id="story-count" class="story-count"></span>
+        <button type="button" id="story-reset" title="只清空当前模式（PVE/PVP/PVPS）的剧情勾选，其它模式不受影响">清空本模式</button>
+        <button type="button" id="story-close" title="关闭">×</button>
+      </div>
+      <div id="story-list" class="story-list"></div>
+      <div id="story-detail" class="story-detail hidden">
+        <div class="story-detail-head">
+          <button type="button" id="story-back">← 返回</button>
+          <span id="story-detail-title" class="story-detail-title"></span>
+          <span id="story-detail-progress" class="story-detail-progress"></span>
+        </div>
+        <div id="story-steps" class="story-steps"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 全局通知：位置固定在窗口水平居中、贴上方（样式见 map.css 的 .app-notice，
+       显示逻辑统一走 renderer/common/notice.js） -->
+  <div id="story-toast" class="app-notice hidden" role="status"></div>
+
+  <!-- 剧情攻略截图放大：点步骤里的截图打开，←/→ 或两侧按钮切上一张/下一张 -->
+  <dialog id="story-shot-dialog" class="story-shot-dialog">
+    <div class="shot-bar">
+      <span id="story-shot-num" class="shot-num"></span>
+      <button type="button" id="story-shot-close" title="关闭">×</button>
+    </div>
+    <div class="shot-stage">
+      <button type="button" id="story-shot-prev" class="shot-nav" title="上一张">‹</button>
+      <img id="story-shot-img" alt="">
+      <button type="button" id="story-shot-next" class="shot-nav" title="下一张">›</button>
+    </div>
+  </dialog>
+
+  <!-- 参考截图 / 攻略图放大（openShotViewer 用）。
+       **必须挂在 body 这一层，不能塞进 #map-root**：全屏查看器是 position:fixed，
+       而 #map-root 有 overflow:hidden；只要哪天给祖先加上 transform/filter/contain，
+       fixed 就会退化成"相对那个祖先定位"，图会被裁成地图那一列。
+       以前它就在 #map-root 里，层级又只有 60（任务栏 200 / 详情卡 210），
+       于是放大后被两个面板压住（用户 2026-12-10：「任务栏和详情会把图遮住」）。 -->
+  <div id="shot-viewer" class="shot-viewer hidden">
+    <img id="shot-viewer-img" alt="位置参考截图" />
+    <div class="shot-viewer-bar">
+      <span id="shot-viewer-caption"></span>
+      <span class="shot-viewer-hint">滚轮缩放 · 拖动平移 · 点击空白/Esc 关闭</span>
+      <button id="shot-viewer-close">×</button>
+    </div>
+  </div>
+
+  <script type="module" src="map.js"></script>
+  <script src="bridge.js"></script>
+  <script src="onboarding.js"></script>
+  <script src="guide.js"></script>
+</body>
+</html>

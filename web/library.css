@@ -1,0 +1,295 @@
+/* ===========================================================================
+ * 塔科夫资料库样式
+ * 视觉与 renderer/map.css 保持一套：同一组 CSS 变量、同一种滚动条、同一种按钮。
+ * 之所以不直接 @import map.css：那份样式里一半是地图/任务栏/图例的规则，
+ * 资料库一条都用不到，引进来只会让"这条规则到底管谁"变模糊。
+ * =========================================================================== */
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+:root {
+  --bg: #0b0e13;
+  --panel: #141922;
+  --panel2: #1b2230;
+  --line: #2a3444;
+  --text: #d7e0ea;
+  --muted: #8b98a8;
+  --accent: #22d3ee;
+  --green: #4ade80;
+  --yellow: #fbbf24;
+  --red: #f87171;
+}
+html, body { height: 100%; }
+body {
+  display: flex; flex-direction: column;
+  background: var(--bg); color: var(--text);
+  font: 13px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif;
+  overflow: hidden;
+}
+
+/* ---------- 滚动条 ----------
+   和 map.css 一样：只用 ::-webkit-scrollbar（Electron = Chromium），
+   不要同时写 scrollbar-width/scrollbar-color —— 那会让下面这些规则整段失效。 */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: #2d3a4f;
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover { background: #3f5474; background-clip: content-box; }
+::-webkit-scrollbar-thumb:active { background: var(--accent); background-clip: content-box; }
+::-webkit-scrollbar-corner { background: transparent; }
+
+/* ---------- 通用控件（对齐 map.css 的按钮/下拉风格） ---------- */
+button {
+  background: var(--panel2); color: var(--text);
+  border: 1px solid var(--line); border-radius: 6px;
+  padding: 4px 9px; font-size: 12px; cursor: pointer; white-space: nowrap;
+}
+button:hover { border-color: var(--accent); color: #fff; }
+button:disabled { opacity: .4; cursor: default; }
+button:disabled:hover { border-color: var(--line); color: var(--text); }
+select, input[type=search] {
+  background: var(--panel2); color: var(--text);
+  border: 1px solid var(--line); border-radius: 6px;
+  padding: 4px 7px; font-size: 12px; outline: none;
+}
+select:focus, input[type=search]:focus { border-color: var(--accent); }
+code { background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; color: var(--accent); }
+
+/* ---------- 顶栏 ---------- */
+.topbar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
+  padding: 7px 12px; border-bottom: 1px solid var(--line); background: var(--panel);
+}
+.brand { display: flex; align-items: center; gap: 8px; }
+.brand-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+.brand h1 { font-size: 14px; font-weight: 600; white-space: nowrap; }
+.tabs { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.tab { padding: 3px 10px; }
+.tab.active { background: #0e2a30; border-color: var(--accent); color: var(--accent); }
+.controls { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; justify-content: flex-end; min-width: 0; }
+#q { width: 220px; min-width: 120px; }
+.mode-switch { display: flex; }
+.mode-switch button { border-radius: 0; }
+.mode-switch button:first-child { border-radius: 6px 0 0 6px; }
+.mode-switch button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
+.mode-switch button.active { background: #0e2a30; border-color: var(--accent); color: var(--accent); }
+.data-time { font-size: 11px; color: var(--muted); white-space: nowrap; }
+/* 手动刷新：跟数据时间贴在一起（"这价是几点的 / 现在刷一下"是同一件事）。
+   min-width 是给按钮文字变化留的位置：刷新 → 刷新中 → 已更新 → 刷新失败，
+   宽度一变顶栏右边的搜索框就会跟着抖。 */
+.data-refresh {
+  font-size: 11px; padding: 2px 8px; line-height: 16px;
+  min-width: 58px; text-align: center; white-space: nowrap;
+  color: var(--muted); background: transparent; border-color: var(--line);
+}
+.data-refresh:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
+.data-refresh:disabled { cursor: default; opacity: .65; }
+.data-refresh.busy { color: var(--accent); border-color: var(--accent); }
+/* 刷新中：图标转圈（按钮文字不变宽，靠一个小圆点转，避免顶栏跟着抖） */
+.data-refresh.busy::before {
+  content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 5px;
+  border: 1.5px solid currentColor; border-top-color: transparent; border-radius: 50%;
+  animation: data-refresh-spin .7s linear infinite; vertical-align: -1px;
+}
+@keyframes data-refresh-spin { to { transform: rotate(360deg); } }
+.data-refresh.done { color: #4ade80; border-color: #4ade80; }
+
+/* ---------- 主体：左列表 / 右详情 ---------- */
+.lib-body { flex: 1; display: flex; min-height: 0; }
+.lib-list { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; padding: 8px 10px; gap: 6px; }
+.list-host { flex: 1; display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+.list-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.list-tools label { display: flex; align-items: center; gap: 5px; }
+.list-summary { font-size: 12px; color: var(--muted); }
+.table-wrap { flex: 1; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); min-height: 0; }
+
+.lib-table { border-collapse: collapse; width: 100%; font-size: 12px; }
+.lib-table thead th {
+  position: sticky; top: 0; z-index: 1;
+  background: var(--panel2); color: var(--muted); font-weight: 600;
+  text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line);
+  /* 表头不再强制不换行（用户 2026-11-15：藏身处「设施等级」那几列空间明明够，
+     却因为表头撑宽而出现横向滚动）—— 允许折行后列宽能被压缩，整表收进可视区。 */
+  white-space: normal; word-break: break-word; user-select: none;
+}
+.lib-table thead th.sortable { cursor: pointer; }
+.lib-table thead th.sortable:hover { color: var(--text); }
+.lib-table thead th.active { color: var(--accent); }
+.lib-table th.num, .lib-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.lib-table tbody td { padding: 5px 8px; border-bottom: 1px solid rgba(42, 52, 68, .55); vertical-align: middle; }
+.lib-table tbody tr[tabindex] { cursor: pointer; }
+.lib-table tbody tr[tabindex]:hover { background: rgba(34, 211, 238, .06); }
+.lib-table tbody tr.selected { background: rgba(34, 211, 238, .13); }
+.lib-table tbody tr:focus { outline: 1px solid var(--accent); outline-offset: -1px; }
+.empty-row td { text-align: center; color: var(--muted); padding: 26px 8px; }
+
+.cell-name { display: block; color: var(--text); }
+.cell-sub { display: block; color: var(--muted); font-size: 11px; }
+.thumb {
+  width: 28px; height: 28px; object-fit: contain; display: inline-block;
+  vertical-align: middle; background: var(--panel2); border-radius: 4px;
+}
+.thumb.big { width: 64px; height: 64px; }
+.boss-cell { display: flex; align-items: center; gap: 8px; }
+.boss-chance { color: var(--green); font-weight: 600; }
+.tag {
+  display: inline-block; font-size: 11px; color: var(--muted);
+  border: 1px solid var(--line); background: var(--panel2);
+  padding: 0 6px; border-radius: 999px; margin: 1px 3px 1px 0;
+}
+.tag b { color: var(--text); font-weight: 600; }
+.muted { color: var(--muted); }
+
+/* ---------- 分页 ---------- */
+.pager { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 2px 0 2px; }
+.page-info { font-size: 12px; color: var(--muted); }
+.placeholder { padding: 40px 20px; text-align: center; color: var(--muted); line-height: 1.9; }
+
+/* ---------- 详情面板 ---------- */
+.lib-detail {
+  width: 460px; flex: 0 0 auto; border-left: 1px solid var(--line);
+  background: var(--panel); display: flex; flex-direction: column; min-height: 0;
+}
+.lib-detail.hidden { display: none; }
+.detail-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 7px 10px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px;
+}
+.detail-close { padding: 1px 8px; }
+.detail-body { flex: 1; overflow: auto; padding: 8px 10px 12px; }
+.detail-title { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 10px; }
+.detail-name { font-size: 15px; font-weight: 600; }
+.detail-sub { color: var(--muted); font-size: 11px; }
+.mono { font-family: Consolas, "Courier New", monospace; }
+.detail-body h4 {
+  margin: 14px 0 6px; font-size: 12px; color: var(--accent);
+  border-bottom: 1px solid var(--line); padding-bottom: 4px;
+}
+.stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; font-size: 12px; }
+.stat {
+  display: flex; justify-content: space-between; gap: 8px;
+  background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px;
+}
+.stat-k { color: var(--muted); white-space: nowrap; }
+.stat-v { text-align: right; }
+.mini-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.mini-table th { text-align: left; color: var(--muted); font-weight: 600; padding: 3px 6px; border-bottom: 1px solid var(--line); }
+.mini-table th.num, .mini-table td.num { text-align: right; }
+.mini-table td { padding: 3px 6px; border-bottom: 1px solid rgba(42, 52, 68, .5); }
+/* 钥匙「用途」里的跳转按钮：比坐标好用 —— 点一下直接切到主地图并聚焦 */
+.key-jump {
+  padding: 2px 8px; border-radius: 5px; cursor: pointer; white-space: nowrap;
+  border: 1px solid rgba(34, 211, 238, .45); background: rgba(34, 211, 238, .1);
+  color: var(--accent); font-size: 11px; font-family: inherit;
+}
+.key-jump:hover { background: rgba(34, 211, 238, .22); border-color: var(--accent); }
+.key-jump:active { transform: translateY(1px); }
+.detail-note { margin-top: 6px; color: var(--muted); font-size: 11px; line-height: 1.7; }
+/* Fandom 钥匙刷点截图（用户 2026-12-01）：缩略图网格，点开由浏览器自己放大 */
+.key-shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; margin-top: 8px; }
+.key-shots figure { margin: 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: rgba(255,255,255,.02); }
+.key-shots img { display: block; width: 100%; height: 96px; object-fit: cover; cursor: zoom-in; }
+.key-shots figcaption { padding: 4px 6px; font-size: 10px; line-height: 1.4; color: var(--muted); }
+/* 「获取方式」刷点（renderer/common/key-spawns.js）：
+   Boss 行在最前、不写地图；下面按地图分组，每张图一个编号、图内多条不编号。 */
+.key-boss-list { margin: 4px 0 6px; }
+.key-boss { font-size: 12px; color: var(--text); line-height: 1.6; }
+.key-map-list { margin-top: 4px; }
+.key-map { margin-top: 8px; }
+.key-map-name { font-size: 12px; font-weight: 600; color: var(--text); line-height: 1.6; }
+.key-map-no { color: var(--muted); font-weight: 400; }
+.key-map-item { font-size: 12px; color: var(--muted); line-height: 1.5; padding-left: 16px; margin: 1px 0; }
+.key-more { margin-top: 4px; }
+.detail-actions { margin-top: 14px; display: flex; gap: 8px; flex-wrap: wrap; }
+.link-btn { color: var(--accent); }
+.chg.up { color: var(--green); }
+.chg.down { color: var(--red); }
+
+/* ---------- 藏身处 ---------- */
+.hideout-summary {
+  display: flex; gap: 16px; align-items: baseline; flex-wrap: wrap;
+  background: var(--panel2); border: 1px solid var(--line); border-radius: 8px;
+  padding: 8px 12px; font-size: 12px; color: var(--muted);
+}
+.hideout-summary b { color: var(--yellow); font-size: 14px; }
+.level-block { border: 1px solid var(--line); border-radius: 8px; margin-bottom: 6px; overflow: hidden; }
+.level-block.done { border-color: var(--green); }
+.level-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  background: var(--panel2); padding: 3px 8px; font-size: 12px;
+}
+.lv-total { color: var(--yellow); }
+.level-block.done .lv-title::after { content: " ✓ 已完成"; color: var(--green); font-size: 11px; }
+.req-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.req-table th { text-align: left; color: var(--muted); font-weight: 600; padding: 2px 6px; border-bottom: 1px solid var(--line); }
+.req-table th.num, .req-table td.num { text-align: right; }
+.req-table td { padding: 2px 6px; border-bottom: 1px solid rgba(42, 52, 68, .45); }
+.req-table tr.req-done td { color: var(--muted); }
+.req-table input[type=checkbox] { accent-color: var(--accent); }
+
+/* ---------- 自定义页面（特质 / BTR）：整页可滚动的面板 ---------- */
+.page-scroll {
+  flex: 1; overflow: auto; padding: 12px 14px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--panel); min-height: 0;
+}
+
+/* ---------- 仪式圈 ---------- */
+.ritual-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ritual-head input[type=number] { width: 110px; }
+.ritual-head input[type=range] { width: 200px; accent-color: var(--accent); }
+.computing { color: var(--yellow); }
+.list-summary b { color: var(--yellow); }
+
+/* ---------- 特质 ---------- */
+.trait-head {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  background: var(--panel2); border: 1px solid var(--line); border-radius: 8px;
+  padding: 8px 12px; font-size: 12px; color: var(--muted); margin-bottom: 10px;
+}
+.trait-head b { color: var(--text); font-size: 14px; }
+.trait-head b.up { color: var(--green); }
+.trait-head b.down { color: var(--red); }
+.trait-head input[type=number] { width: 70px; }
+.trait-warn {
+  margin: 0 0 10px; padding: 6px 10px; border: 1px solid var(--red); border-radius: 6px;
+  background: rgba(248, 113, 113, .12); color: var(--red); font-size: 12px;
+}
+.trait-title { margin: 14px 0 8px; font-size: 12px; color: var(--accent); border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+.trait-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; }
+.trait-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  text-align: left; padding: 8px 10px; white-space: normal;
+  background: var(--panel2); border: 1px solid var(--line); border-radius: 8px;
+}
+.trait-card.selected { background: #0e2a30; border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); color: var(--accent); }
+.trait-card.blocked { opacity: .45; cursor: not-allowed; border-style: dashed; }
+.trait-card.blocked:hover { border-color: var(--line); color: var(--text); }
+.trait-name { font-size: 13px; font-weight: 600; color: var(--text); }
+.trait-card.selected .trait-name { color: var(--accent); }
+.trait-points { font-size: 11px; color: var(--muted); }
+.trait-tag { font-size: 10px; color: var(--accent); border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; }
+.trait-tag.warn { color: var(--red); border-color: var(--red); white-space: normal; }
+
+/* ---------- BTR ---------- */
+.btr-map { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; background: var(--panel2); }
+.btr-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.btr-title { font-size: 14px; font-weight: 600; color: var(--text); }
+.btr-table { max-height: 320px; }
+.btr-table .lib-table thead th { background: var(--panel); }
+.btr-stops { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 4px; }
+.btr-stops .tag b { color: var(--accent); }
+
+/* ---------- 窄屏：详情从右侧改为下方（宽度不够时表格本来就挤） ---------- */
+@media (max-width: 1100px) {
+  .brand h1 { font-size: 13px; }
+  #q { width: 150px; }
+  .lib-body { flex-direction: column; }
+  .lib-detail { width: auto; flex: 0 0 auto; max-height: 45%; border-left: 0; border-top: 1px solid var(--line); }
+}
+@media (max-width: 820px) {
+  .brand { display: none; }
+  .data-time { display: none; }
+}

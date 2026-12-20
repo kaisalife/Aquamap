@@ -1,0 +1,19 @@
+# 构建产物
+/src-tauri/target/
+/dist/
+*.zip
+*.7z
+*.exe
+
+# 开发态数据 / 日志
+/.appdata/
+*.log
+
+# 依赖
+node_modules/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

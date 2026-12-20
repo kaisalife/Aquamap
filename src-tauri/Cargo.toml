@@ -1,0 +1,42 @@
+[package]
+name = "aquamap-tauri"
+version = "0.1.0"
+description = "淼图-Aqua Map 的 Rust + Tauri 2 移植版"
+edition = "2021"
+rust-version = "1.77"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls"] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_Threading",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+# 房间联机：WebSocket 客户端 + 本机服务端（纯 Rust，阻塞式，线程模型简单）
+tungstenite = "0.21"
+sha2 = "0.10"
+# 截图添加任务：解 PNG 取行底色 + 生成缩略图（jpeg）
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+base64 = "0.22"
+# 任务名折叠：NFKC（全角->半角），和 Electron 版 search-fold.js 同一套规则
+unicode-normalization = "0.1"
+
+[features]
+# 打包（tauri build）时把前端资源内嵌进 exe
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

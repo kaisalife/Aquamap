@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: #0b0e13; overflow: hidden; font-family: "Microsoft YaHei", "Segoe UI", sans-serif; user-select: none; }
+  .card { margin: 0; padding: 10px 12px; background: #0b0e13; color: #e6e9ef; }
+  .title { font-size: 14px; font-weight: 700; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .raw { font-size: 12px; color: #8294ab; margin: 2px 0 6px; }
+  .row { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; font-size: 13px; }
+  .row .k { color: #9aa3b2; }
+  .row .v { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+  .row.flea .v { color: #fbbf24; font-size: 15px; }
+  .notice { font-size: 13px; color: #f0b3b3; line-height: 1.5; }
+  .empty { color: #8294ab; font-size: 13px; }
+</style>
+</head>
+<body>
+  <div class="card" id="card"><div class="empty">等待识别…</div></div>
+  <script src="bridge.js"></script>
+  <script>
+    (function () {
+      const card = document.getElementById('card');
+      let timer = null;
+      const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+      const fmt = (n) => (typeof n === 'number' && isFinite(n) ? n.toLocaleString('zh-CN') : '无');
+
+      function render(p) {
+        if (!p) return;
+        if (p.notice) {
+          card.innerHTML = '<div class="notice">' + esc(p.notice) + '</div>';
+        } else {
+          const m = p.match || {};
+          let html = '<div class="title">' + esc(p.name || p.raw || '未匹配') + '</div>';
+          if (p.raw && p.name && p.raw !== p.name) html += '<div class="raw">识别：' + esc(p.raw) + '</div>';
+          html += '<div class="row flea"><span class="k">跳蚤价</span><span class="v">' + fmt(m.flea) + '</span></div>';
+          html += '<div class="row"><span class="k">24h 均价</span><span class="v">' + fmt(m.avg24) + '</span></div>';
+          const buys = m.buy || [];
+          if (buys.length) {
+            html += '<div class="row"><span class="k">商人收购</span><span class="v">' + buys.map((b) => esc(b.name) + ' ' + fmt(b.price)).join('<br>') + '</span></div>';
+          }
+          card.innerHTML = html;
+        }
+        if (window.api && api.logToApp) api.logToApp('查价 ' + (p.notice || p.name || p.raw || ''));
+        fit();
+        clearTimeout(timer);
+        timer = setTimeout(() => { card.innerHTML = '<div class="empty">等待识别…</div>'; fit(); }, 15000);
+      }
+
+      // 内容高度报给 Rust，窗口按内容收缩
+      function fit() {
+        if (window.api && api.ocrResize) api.ocrResize(Math.ceil(card.scrollHeight + 2));
+      }
+
+      if (window.api && api.onOcrResult) api.onOcrResult(render);
+      // 首次建窗时事件可能早于页面就绪，主动拉一次最近结果
+      if (window.api && api.ocrLast) {
+        api.ocrLast().then((p) => { if (p && (p.name || p.raw || p.notice)) render(p); else fit(); });
+      } else {
+        fit();
+      }
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') card.innerHTML = ''; });
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+淼图-Aqua Map · Tauri 移植版
+Copyright 2026 yanxia
+
+本作品是以下项目的衍生移植（Rust + Tauri 2 重写桌面外壳与窗口/热键/OCR/联机等能力）：
+
+  淼图-Aqua Map（Electron 版）
+  https://github.com/Watermiao1/Aquamap
+  Copyright (c) 2026 NepPure
+  MIT License（原文见 LICENSE-MIT）
+
+  该项目又基于 tarkov-offline-map 二次开发：
+  https://github.com/NepPure/tarkov-offline-map
+  Copyright (c) NepPure
+  MIT License
+
+本移植版整体以 Apache License 2.0 发布，完整文本见 LICENSE。
+原项目的 MIT 许可与版权声明完整保留在 LICENSE-MIT，其原始代码与素材继续适用 MIT 条款。
+
+第三方数据与素材：
+  - 地图 / 物品 / 任务 / 价格数据快照来自 tarkov.dev 与上游项目的抓取脚本
+  - 《逃离塔科夫》(Escape from Tarkov) 的名称、图像与地图素材版权归 Battlestate Games 所有
+  - 本项目与 Battlestate Games 无任何关联，仅供个人离线辅助使用，请勿用于商业用途
