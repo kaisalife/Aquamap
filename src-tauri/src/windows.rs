@@ -154,9 +154,38 @@ pub fn apply_mini_display(app: &AppHandle) {
     }
 }
 
-/// 建（或取）小地图窗口
+/// 显示窗口但不抢焦点（Electron 版用 `showInactive()` 的理由见 main.js 的 startMiniWatchdog：
+/// `show()` 会激活窗口，Windows 的输入法状态是按窗口记的，一激活就切成中文，
+/// 回到游戏时游戏不会自己切回来 —— 玩家看到的是"地图冒出来的时候输入法变中文了"）。
+#[cfg(windows)]
+fn show_inactive(w: &WebviewWindow) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+    let Ok(hwnd) = w.hwnd() else { return false };
+    unsafe {
+        ShowWindow(hwnd.0 as *mut core::ffi::c_void, SW_SHOWNOACTIVATE);
+    }
+    true
+}
+
+#[cfg(not(windows))]
+fn show_inactive(w: &WebviewWindow) -> bool {
+    w.show().is_ok()
+}
+
+/// 建（或取）小地图窗口，并确保它是**看得见**的。
+///
+/// 早先窗口已存在时这里直接 `return`：可窗口可能只是被 `hide()` 过（局末自动收起、
+/// 或者被 Windows 吞掉），于是"下一局开始自动打开"永远只写配置、窗口不回来
+/// （用户 2026-12-20：「进入游戏对局不会自动打开」）。
 pub fn ensure_mini(app: &AppHandle) -> Option<WebviewWindow> {
     if let Some(w) = app.get_webview_window("mini") {
+        if !w.is_visible().unwrap_or(false) {
+            if !show_inactive(&w) {
+                let _ = w.show();
+            }
+            let _ = w.set_ignore_cursor_events(click_through(app));
+            crate::commands::app_log(app, "[mini] 窗口已存在但被隐藏 -> 重新显示");
+        }
         return Some(w);
     }
     let size = mini_size(app);
@@ -234,6 +263,61 @@ pub fn destroy_mini(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("mini") {
         let _ = w.close();
     }
+}
+
+/// 雷达看门狗（对应 Electron 版 main.js 的 `startMiniWatchdog`）：每秒看一眼，
+/// "配置上写着开着（miniVisible）"却拿不到可见的窗口，就重建/拉回来。
+///
+/// 用户 2026-12-20：「小地图有时候会自己关掉」—— 原版就是靠这条兜底的
+/// （`[mini-wd] 窗口不可见 -> showInactive 拉回来`），移植版一直没有，
+/// 所以窗口一旦消失就只能靠手按 F6 才回得来。
+/// 只认 miniVisible：F6 隐藏时配置会被写成 false，看门狗不会跟用户抢。
+pub fn spawn_mini_watchdog(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut last_report = 0i64;
+        loop {
+            std::thread::sleep(Duration::from_millis(1000));
+            let (want, radar_on) = {
+                let st = app.state::<AppState>();
+                let cfg = st.settings.lock().unwrap();
+                (
+                    settings::b(&cfg, "miniVisible", false),
+                    settings::b(&cfg, "miniRadar", true),
+                )
+            };
+            if !want || !radar_on {
+                continue;
+            }
+            let missing = app.get_webview_window("mini").is_none();
+            let hidden = app
+                .get_webview_window("mini")
+                .map(|w| !w.is_visible().unwrap_or(false))
+                .unwrap_or(false);
+            if !missing && !hidden {
+                continue;
+            }
+            // 建窗/显示一直失败时别每秒刷一行：30 秒报一次就够了
+            let now = crate::watch::now_ms();
+            let report = now - last_report > 30_000;
+            if missing {
+                if report {
+                    crate::commands::app_log(&app, "[mini-wd] 窗口不在了 -> 重建");
+                }
+                ensure_mini(&app);
+            } else if let Some(w) = app.get_webview_window("mini") {
+                if report {
+                    crate::commands::app_log(&app, "[mini-wd] 窗口不可见 -> 拉回来");
+                }
+                if !show_inactive(&w) {
+                    let _ = w.show();
+                }
+                let _ = w.set_ignore_cursor_events(click_through(&app));
+            }
+            if report {
+                last_report = now;
+            }
+        }
+    });
 }
 
 /// 建（或取）大地图窗口（整屏）

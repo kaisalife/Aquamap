@@ -246,6 +246,8 @@ fn main() {
             windows::spawn_pan_poller(handle.clone());
             windows::spawn_input_poller(handle.clone());
             windows::spawn_wheel_hook(handle.clone());
+            // 雷达看门狗：窗口被藏起来/被系统吞掉后自动拉回来（对应 Electron 的 startMiniWatchdog）
+            windows::spawn_mini_watchdog(handle.clone());
             // 全局热键（F6 小地图 / F7 大地图…）与雷达窗口
             hotkeys::register_all(&handle);
             {
