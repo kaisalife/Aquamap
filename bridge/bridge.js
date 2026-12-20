@@ -190,3 +190,25 @@
     onUpdateState: (cb) => on('update:state', cb),
   };
 })();
+
+// ---------------------------------------------------------------------------
+// 工具栏快捷入口：「截图加任务」
+//
+// 上游 map.html 只把「截图添任务」放在任务面板头部 —— 310px 宽的面板里挤着 5 个按钮、
+// 字号 12px，用户 2026-12-20 反馈「入口在哪不知道」。这里在顶栏「导入截图」旁边再挂一个
+// 同名入口：点它等价于点任务面板里的 `#quest-shot-add`（那个弹窗是模态的，
+// 不需要先把任务面板展开）。
+// 只对主窗口生效：靠 `#quest-shot-add` 是否存在判断，雷达/资料库/查价窗都没有这个按钮。
+// ---------------------------------------------------------------------------
+window.addEventListener('DOMContentLoaded', () => {
+  const anchor = document.getElementById('btn-import');
+  const real = document.getElementById('quest-shot-add');
+  if (!anchor || !anchor.parentNode || !real || document.getElementById('btn-quest-shot')) return;
+  const btn = document.createElement('button');
+  btn.id = 'btn-quest-shot';
+  btn.textContent = '截图加任务';
+  btn.title = '用游戏截图批量更新任务进度：角色→任务页只认任务名；商人→任务页按行底色判状态'
+    + '（进行中/已完成/不想做/失败），结果同步到任务栏和任务线';
+  btn.addEventListener('click', () => real.click());
+  anchor.parentNode.insertBefore(btn, anchor);
+});
