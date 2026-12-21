@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "主窗口 / 小地图 / 大地图 / 资料库 / 查价浮窗所需的最小权限集合",
-  "windows": ["main", "mini", "bigmap", "library", "ocr"],
+  "windows": ["main", "mini", "bigmap", "library", "ocr", "gunsmith"],
   "permissions": [
     "core:default",
     "dialog:default",

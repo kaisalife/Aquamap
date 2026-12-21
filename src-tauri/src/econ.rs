@@ -994,6 +994,15 @@ pub fn refresh_data(data_root: &Path) -> Value {
             "categories": payload.get("categories").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
             "bytes": text.len(),
         });
+        // 改枪指南的精简表顺手一起重算：同一份 17 MB items，槽位/模块量级都是一次遍历
+        match crate::gunsmith::write_dump(&data_root, &items_r) {
+            Ok((nw, nm, nbytes)) => {
+                counts["gunsmithWeapons"] = json!(nw);
+                counts["gunsmithMods"] = json!(nm);
+                counts["gunsmithBytes"] = json!(nbytes);
+            }
+            Err(e) => eprintln!("[econ] gunsmith-dump 写入失败：{e}"),
+        }
         economy_ok = true;
         Ok(())
     })();
@@ -1064,8 +1073,9 @@ fn run_once(app: &AppHandle) -> Value {
     res["busy"] = json!(false);
     res["ms"] = json!(t0.elapsed().as_millis() as u64);
     if res.get("pricesUpdated").and_then(|v| v.as_bool()).unwrap_or(false) {
-        // 按旧价建好的内存索引全部作废（OCR 查价 / 换交换算价）
+        // 按旧价建好的内存索引全部作废（OCR 查价 / 换交换算价 / 改枪指南）
         keys::invalidate_economy();
+        crate::gunsmith::invalidate();
         let _ = app.emit(
             "prices:updated",
             json!({ "at": res.get("at").cloned().unwrap_or(Value::Null), "now": now_ms() }),

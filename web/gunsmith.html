@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>改枪指南</title>
+<style>
+  :root {
+    --bg: #0b0f14;
+    --panel: #121a23;
+    --panel2: #17212c;
+    --line: #22303e;
+    --text: #d9e2ec;
+    --dim: #8b9bad;
+    --accent: #f0b429;
+    --good: #59c06a;
+    --bad: #e06c5a;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 13px/1.5 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; letter-spacing: .5px; }
+  header h1 span { color: var(--accent); }
+  #q {
+    flex: 0 0 320px; margin-left: auto;
+    background: var(--panel2); border: 1px solid var(--line); color: var(--text);
+    border-radius: 6px; padding: 7px 10px; font-size: 13px; outline: none;
+  }
+  #q:focus { border-color: var(--accent); }
+  #count { color: var(--dim); font-size: 12px; min-width: 90px; text-align: right; }
+  main { flex: 1; display: flex; min-height: 0; }
+
+  #list {
+    width: 320px; flex: 0 0 320px; overflow-y: auto;
+    border-right: 1px solid var(--line); background: var(--panel);
+  }
+  .w {
+    display: flex; gap: 9px; align-items: center; width: 100%;
+    padding: 7px 10px; border: 0; border-bottom: 1px solid #1b2632;
+    background: transparent; color: var(--text); text-align: left; cursor: pointer;
+  }
+  .w:hover { background: var(--panel2); }
+  .w.on { background: #1d2a38; box-shadow: inset 3px 0 0 var(--accent); }
+  .w img, .ico {
+    width: 40px; height: 28px; object-fit: contain; flex: 0 0 40px;
+    background: #0e141b; border-radius: 3px;
+  }
+  .w .nm { flex: 1; min-width: 0; }
+  .w .nm b { display: block; font-weight: 500; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .w .nm i { display: block; font-style: normal; color: var(--dim); font-size: 11px; }
+  .w .st { font-size: 11px; color: var(--dim); text-align: right; white-space: nowrap; }
+  .w .st b { color: var(--text); font-weight: 500; }
+
+  #detail { flex: 1; overflow-y: auto; padding: 14px 18px 40px; min-width: 0; }
+  .empty { color: var(--dim); padding: 30px 6px; line-height: 1.9; }
+  .empty b { color: var(--accent); }
+
+  .gun-head { display: flex; gap: 14px; align-items: flex-start; margin-bottom: 12px; }
+  .gun-head img, .gun-head .ico { width: 96px; height: 56px; }
+  .gun-head h2 { margin: 0 0 3px; font-size: 17px; font-weight: 600; }
+  .gun-head .sub { color: var(--dim); font-size: 12px; }
+  .kv { display: flex; gap: 16px; margin-top: 8px; }
+  .kv div { font-size: 12px; color: var(--dim); }
+  .kv b { color: var(--text); font-size: 14px; font-weight: 600; }
+
+  .tabs { display: flex; gap: 6px; margin: 10px 0 12px; flex-wrap: wrap; }
+  .tabs button {
+    background: var(--panel2); border: 1px solid var(--line); color: var(--dim);
+    padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 12.5px;
+  }
+  .tabs button.on { color: #10161d; border-color: var(--accent); background: var(--accent); font-weight: 600; }
+
+  .sum { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    padding: 8px 12px; min-width: 104px;
+  }
+  .card i { display: block; font-style: normal; color: var(--dim); font-size: 11px; }
+  .card b { font-size: 16px; font-weight: 600; }
+  .card b.up { color: var(--good); }
+  .card b.down { color: var(--bad); }
+  .tip { color: var(--dim); font-size: 12px; margin-bottom: 10px; }
+
+  .tree { border-left: 2px solid var(--line); margin-left: 4px; padding-left: 12px; }
+  .node { margin: 6px 0; }
+  .row {
+    display: flex; align-items: center; gap: 8px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px;
+  }
+  .row .slot {
+    flex: 0 0 auto; font-size: 11px; color: var(--accent);
+    background: #221d0f; border: 1px solid #3a3016; border-radius: 4px; padding: 1px 6px;
+  }
+  .row .slot.req::after { content: " ·必需"; color: var(--bad); font-size: 10px; }
+  .row img, .row .ico { width: 40px; height: 26px; }
+  .row .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .ef { color: var(--dim); font-size: 11.5px; white-space: nowrap; }
+  .row .ef em { font-style: normal; color: var(--good); }
+  .row .ef u { text-decoration: none; color: var(--bad); }
+  .row .pr { color: var(--accent); font-size: 11.5px; white-space: nowrap; min-width: 70px; text-align: right; }
+  .kids { margin-left: 14px; padding-left: 12px; border-left: 1px dashed #2a3846; }
+
+  .steps { margin-top: 18px; }
+  .steps h3 { font-size: 13px; margin: 0 0 8px; color: var(--dim); font-weight: 500; }
+  .steps ol { margin: 0; padding-left: 0; list-style: none; }
+  .steps li { padding: 3px 0; display: flex; gap: 8px; align-items: center; }
+  .steps li .no {
+    flex: 0 0 22px; height: 22px; border-radius: 50%; background: var(--panel2);
+    display: grid; place-items: center; font-size: 11px; color: var(--accent);
+  }
+  .steps li .sl { color: var(--dim); font-size: 11.5px; flex: 0 0 84px; }
+  .note { margin-top: 16px; color: var(--dim); font-size: 11.5px; line-height: 1.8; border-top: 1px solid var(--line); padding-top: 10px; }
+  .warn { color: var(--bad); }
+  ::-webkit-scrollbar { width: 9px; height: 9px; }
+  ::-webkit-scrollbar-thumb { background: #2a3a4a; border-radius: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+</style>
+</head>
+<body>
+<header>
+  <h1>改枪<span>指南</span></h1>
+  <span id="mode" style="color:#8b9bad;font-size:12px"></span>
+  <input id="q" type="search" placeholder="搜枪：AK-74N / M4A1 / 满改 AK…" autocomplete="off" spellcheck="false" />
+  <div id="count"></div>
+</header>
+<main>
+  <div id="list"></div>
+  <div id="detail"><div class="empty">左边选一把枪（或直接搜名字），这里会列出<b>三套自动计算的常用改法</b>和每个配件装到哪个槽。</div></div>
+</main>
+<script>
+'use strict';
+
+// ---------------------------------------------------------------------------
+// Tauri 桥：这个窗口只认 api_call（和 bridge.js 一样的入口），不走 window.api
+// ---------------------------------------------------------------------------
+const T = window.__TAURI_INTERNALS__;
+function api(cmd, ...args) {
+  if (!T || typeof T.invoke !== 'function') return Promise.reject(new Error('不在 Tauri 环境里'));
+  return T.invoke('api_call', { cmd, args });
+}
+
+const ICON = (icon) => icon ? `http://app.localhost/data/item-icons/${encodeURIComponent(icon)}` : '';
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
+function rub(n) {
+  if (!n && n !== 0) return '—';
+  return Math.round(n).toLocaleString('zh-CN');
+}
+function one(n) {
+  if (n === null || n === undefined) return '—';
+  return (Math.round(n * 10) / 10).toString();
+}
+function signed(n, unit) {
+  const v = Math.round(n * 10) / 10;
+  if (!v) return '0' + (unit || '');
+  return (v > 0 ? '+' : '') + v + (unit || '');
+}
+function img(icon, cls) {
+  const src = ICON(icon);
+  if (!src) return `<div class="ico ${cls || ''}"></div>`;
+  return `<img class="${cls || ''}" src="${src}" loading="lazy" alt="" onerror="this.style.visibility='hidden'">`;
+}
+
+const state = { q: '', list: [], sel: null, detail: null, tab: 'recoil', hint: '' };
+
+function showPlaceholder() {
+  $detail.innerHTML = '<div class="empty">左边选一把枪（或直接搜名字），这里会列出<b>三套自动计算的常用改法</b>和每个配件装到哪个槽。</div>';
+}
+
+const $list = document.getElementById('list');
+const $detail = document.getElementById('detail');
+const $q = document.getElementById('q');
+const $count = document.getElementById('count');
+const $mode = document.getElementById('mode');
+
+// ---------------------------------------------------------------------------
+// 左侧：枪械列表
+// ---------------------------------------------------------------------------
+function renderList() {
+  if (state.hint) {
+    $list.innerHTML = `<div class="empty" style="padding:16px">${esc(state.hint)}</div>`;
+    $count.textContent = '';
+    return;
+  }
+  if (!state.list.length) {
+    $list.innerHTML = '<div class="empty" style="padding:16px">没搜到这把枪</div>';
+    $count.textContent = '0';
+    return;
+  }
+  $list.innerHTML = state.list.map((w) => `
+    <button class="w${state.sel === w.id ? ' on' : ''}" data-id="${esc(w.id)}">
+      ${img(w.icon)}
+      <span class="nm"><b>${esc(w.name)}</b><i>${esc(w.caliberText || w.caliber || '')}${w.short ? ' · ' + esc(w.short) : ''}</i></span>
+      <span class="st">后<b>${one(w.recoilV)}</b><br>人机<b>${one(w.ergo)}</b></span>
+    </button>`).join('');
+  $count.textContent = state.list.length >= 300 ? '前 300 把' : `${state.list.length} 把`;
+}
+
+$list.addEventListener('click', (e) => {
+  const btn = e.target.closest('.w');
+  if (!btn) return;
+  select(btn.dataset.id);
+});
+
+let timer = 0;
+$q.addEventListener('input', () => {
+  clearTimeout(timer);
+  timer = setTimeout(() => { state.q = $q.value.trim(); doSearch(); }, 180);
+});
+
+async function doSearch() {
+  try {
+    const res = await api('gunsmith:search', state.q);
+    state.list = (res && res.weapons) || [];
+    state.hint = (res && res.hint) || '';
+    renderList();
+    // 选中的枪不在新结果里（换了搜索词）就跟到第一条；空搜索（172 把全列）不自动选，
+    // 免得一打开就停在"20x1毫米玩具枪"上
+    if (!state.list.some((w) => w.id === state.sel)) {
+      const auto = state.q && state.list.length;
+      if (auto) select(state.list[0].id);
+      else { state.sel = null; state.detail = null; showPlaceholder(); }
+    }
+  } catch (e) {
+    $list.innerHTML = `<div class="empty warn" style="padding:16px">搜索失败：${esc(e.message || e)}</div>`;
+  }
+}
+
+async function select(id) {
+  state.sel = id;
+  renderList();
+  if (!id) return;
+  $detail.innerHTML = '<div class="empty">计算方案中…</div>';
+  try {
+    const d = await api('gunsmith:build', id);
+    if (!d || d.error) {
+      $detail.innerHTML = `<div class="empty warn">${esc((d && d.error) || '算不出方案')}</div>`;
+      return;
+    }
+    state.detail = d;
+    if (!d.builds.some((b) => b.key === state.tab)) state.tab = d.builds[0].key;
+    renderDetail();
+  } catch (e) {
+    $detail.innerHTML = `<div class="empty warn">计算失败：${esc(e.message || e)}</div>`;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 右侧：方案 + 安装树
+// ---------------------------------------------------------------------------
+function nodeRow(n) {
+  const eff = [];
+  if (n.recoilPct) eff.push(`<em>后坐力 ${signed(n.recoilPct, '%')}</em>`);
+  if (n.ergo) eff.push(`<em>人机 ${signed(n.ergo)}</em>`);
+  if (n.accuracyPct) eff.push(`<em>精度 ${signed(n.accuracyPct, '%')}</em>`);
+  const kids = n.kids && n.kids.length
+    ? `<div class="kids">${n.kids.map(nodeRow).join('')}</div>` : '';
+  return `
+    <div class="node">
+      <div class="row">
+        <span class="slot${n.req ? ' req' : ''}">${esc(n.slotName)}</span>
+        ${img(n.icon)}
+        <span class="nm" title="${esc(n.name)}">${esc(n.name)}</span>
+        <span class="ef">${eff.join('　') || '<span style="color:#5d6b7a">无数值增益</span>'}</span>
+        <span class="pr">${n.price ? rub(n.price) + ' ₽' : '—'}</span>
+      </div>
+      ${kids}
+    </div>`;
+}
+
+function renderDetail() {
+  const d = state.detail;
+  const w = d.weapon;
+  const b = d.builds.find((x) => x.key === state.tab) || d.builds[0];
+  const recoilSign = b.recoilDelta < 0 ? 'up' : (b.recoilDelta > 0 ? 'down' : '');
+  const ergoSign = b.ergoDelta > 0 ? 'up' : (b.ergoDelta < 0 ? 'down' : '');
+  $detail.innerHTML = `
+    <div class="gun-head">
+      ${img(w.icon)}
+      <div style="flex:1;min-width:0">
+        <h2>${esc(w.name)}</h2>
+        <div class="sub">${esc(w.nameEn || '')}${w.short ? ' · ' + esc(w.short) : ''}</div>
+        <div class="kv">
+          <div>口径<br><b>${esc(w.caliberText || '—')}</b></div>
+          <div>基础后坐力<br><b>${one(w.recoilV)} / ${one(w.recoilH)}</b></div>
+          <div>基础人机<br><b>${one(w.ergo)}</b></div>
+          <div>空枪价<br><b>${rub(w.price)} ₽</b></div>
+        </div>
+      </div>
+    </div>
+    <div class="tabs">${d.builds.map((x) => `
+      <button data-key="${esc(x.key)}" class="${x.key === b.key ? 'on' : ''}">${esc(x.label)}</button>`).join('')}
+    </div>
+    <div class="tip">${esc(b.tip)}</div>
+    <div class="sum">
+      <div class="card"><i>垂直后坐力</i><b class="${recoilSign}">${one(b.recoilV)}</b></div>
+      <div class="card"><i>水平后坐力</i><b class="${recoilSign}">${one(b.recoilH)}</b></div>
+      <div class="card"><i>人机工效</i><b class="${ergoSign}">${one(b.ergo)}</b></div>
+      <div class="card"><i>配件总价</i><b>${rub(b.price)} ₽</b></div>
+      <div class="card"><i>配件件数</i><b>${b.count}</b></div>
+    </div>
+    ${b.tree.length ? `<div class="tree">${b.tree.map(nodeRow).join('')}</div>` : '<div class="empty">这把枪没有可换的槽位（数据里没有可选件）。</div>'}
+    ${b.steps.length ? `
+      <div class="steps">
+        <h3>安装顺序（从上往下装，缩进 = 装在上一件里面）</h3>
+        <ol>${b.steps.map((s) => `
+          <li>
+            <span class="no">${s.i}</span>
+            <span class="sl">${esc(s.slotName)}</span>
+            <span>${'　'.repeat(s.depth * 2)}${esc(s.name)}</span>
+          </li>`).join('')}
+        </ol>
+      </div>` : ''}
+    <div class="note">
+      方案是<b>照着槽位树自动算的</b>（游戏数据里没有"官方预设的部件清单"可抄）：后坐力按每个模块的系数连乘、人机按点数累加，
+      和游戏内数值接近但不完全一致；价格取跳蚤 24h 均价，缺货时退回当前价。<br>
+      装的时候先装<span style="color:#f0b429">机匣/枪管</span>这类必需件，再把护木、枪口、基座挂到它们下面的槽里；
+      带「必需」标记的槽不装这把枪就组不起来。<br>
+      <span style="color:#8b9bad">弹匣不自动选</span>：容量和价格差得太多（10 发轻、60 发贵），按自己的习惯配。
+    </div>`;
+}
+
+$detail.addEventListener('click', (e) => {
+  const btn = e.target.closest('.tabs button');
+  if (!btn) return;
+  state.tab = btn.dataset.key;
+  renderDetail();
+});
+
+// ---------------------------------------------------------------------------
+// 启动
+// ---------------------------------------------------------------------------
+(async () => {
+  try {
+    const cfg = await api('config:get');
+    const mode = (cfg && cfg.gameMode) || 'auto';
+    $mode.textContent = '价格模式：' + ({ auto: '跟随游戏（PVP）', regular: 'PVP', pve: 'PVE', pvps: 'PVP 赛季' }[mode] || mode);
+  } catch (e) { /* 拿不到配置不影响改枪 */ }
+  doSearch();
+})();
+</script>
+</body>
+</html>

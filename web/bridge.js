@@ -144,6 +144,8 @@
 
     // ---- 资料库 ----
     openLibrary: (o) => call('library:open', o),
+    // 改枪指南（独立窗口，自己直接调 api_call）
+    openGunsmith: () => call('gunsmith:open'),
     onLibraryGoto: (cb) => on('library:goto', cb),
     keyInfo: (id, mode) => call('keys:info', id, mode),
     keyMapIndex: () => invokeWithDefault('keys:map-index'),
@@ -211,4 +213,23 @@ window.addEventListener('DOMContentLoaded', () => {
     + '（进行中/已完成/不想做/失败），结果同步到任务栏和任务线';
   btn.addEventListener('click', () => real.click());
   anchor.parentNode.insertBefore(btn, anchor);
+});
+
+// ---------------------------------------------------------------------------
+// 工具栏快捷入口：「改枪」
+//
+// 改枪指南是独立窗口（gunsmith.html），主窗口只负责开它。同样只在主窗口挂：
+// 靠 #btn-import 是否存在判断，雷达/资料库/查价窗都没有这个按钮。
+// ---------------------------------------------------------------------------
+window.addEventListener('DOMContentLoaded', () => {
+  const anchor = document.getElementById('btn-import');
+  if (!anchor || !anchor.parentNode || document.getElementById('btn-gunsmith')) return;
+  const btn = document.createElement('button');
+  btn.id = 'btn-gunsmith';
+  btn.textContent = '改枪';
+  btn.title = '改枪指南：搜一把枪，看三套自动算出来的常用改法和每个配件装哪个槽';
+  btn.addEventListener('click', () => {
+    if (window.api && window.api.openGunsmith) window.api.openGunsmith();
+  });
+  anchor.parentNode.insertBefore(btn, anchor.nextSibling);
 });

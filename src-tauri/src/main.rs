@@ -11,6 +11,7 @@ mod events;
 mod fitness;
 mod game_mode;
 mod goon;
+mod gunsmith;
 mod hotkeys;
 mod keys;
 mod maps;
@@ -189,6 +190,22 @@ fn main() {
         std::process::exit(0);
     }
 
+    // 改枪指南的数据重建：--gunsmith-build [本地 json | URL]（默认拉 json.tarkov.dev）
+    if let Some(i) = std::env::args().position(|a| a == "--gunsmith-build") {
+        let src = std::env::args().nth(i + 1);
+        std::process::exit(gunsmith::cli_build(src.as_deref()));
+    }
+    // 改枪指南冒烟测试：--gunsmith-test "AK-74N" [regular|pve|pvps]
+    if let Some(i) = std::env::args().position(|a| a == "--gunsmith-test") {
+        let q = std::env::args()
+            .nth(i + 1)
+            .unwrap_or_else(|| "AK-74N".to_string());
+        let mode = std::env::args()
+            .nth(i + 2)
+            .unwrap_or_else(|| "regular".to_string());
+        std::process::exit(gunsmith::cli_test(&q, &mode));
+    }
+
     let data_root = paths::data_root();
     let app_data = paths::app_data_root();
     if !data_root.join("maps-dump.json").is_file() {
@@ -335,6 +352,9 @@ fn main() {
             }
             if args.iter().any(|a| a == "--open-bigmap") {
                 windows::ensure_bigmap(&handle);
+            }
+            if args.iter().any(|a| a == "--open-gunsmith") {
+                gunsmith::open(&handle);
             }
             Ok(())
         })

@@ -110,7 +110,7 @@ function main() {
   copyDir(SRC, OUT);
   const changed = rewriteTextFiles(OUT);
   // 手写文件先放回来，再统一注入 bridge（ocr-price.html 属于它们，不能再晚一步）
-  for (const f of ['bridge.js', 'onboarding.js', 'guide.js', 'ocr-price.html']) {
+  for (const f of ['bridge.js', 'onboarding.js', 'guide.js', 'ocr-price.html', 'gunsmith.html']) {
     const src = path.join(ROOT, 'bridge', f);
     if (fs.existsSync(src)) fs.copyFileSync(src, path.join(OUT, f));
   }

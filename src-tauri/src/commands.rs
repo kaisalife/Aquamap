@@ -76,6 +76,14 @@ fn resolve_logs_root(cur: &Path) -> Option<PathBuf> {
         .find(|p| has_session_dirs(p))
 }
 
+/// 设置里的 gameMode（auto/regular/pve/pvps）-> economy-dump 的价格模式键
+fn game_mode_for_price(mode: &str) -> &str {
+    match mode {
+        "pve" | "pvps" | "regular" => mode,
+        _ => "regular",
+    }
+}
+
 pub(crate) fn app_log(app: &AppHandle, msg: &str) {
     let st = app.state::<AppState>();
     let file = st.app_data.join("app.log");
@@ -508,6 +516,27 @@ pub async fn api_call(app: AppHandle, cmd: String, args: Vec<Value>) -> Value {
         }
 
         "library:open" => json!(windows::open_library(&app, &arg(&args, 0))),
+
+        // ---------------- 改枪指南 ----------------
+        "gunsmith:open" => json!(crate::gunsmith::open(&app)),
+
+        "gunsmith:search" => {
+            let (data_root, mode) = {
+                let st = app.state::<AppState>();
+                let cfg = st.settings.lock().unwrap();
+                (st.data_root.clone(), settings::s(&cfg, "gameMode").to_string())
+            };
+            crate::gunsmith::search(&data_root, game_mode_for_price(&mode), &arg_str(&args, 0))
+        }
+
+        "gunsmith:build" => {
+            let (data_root, mode) = {
+                let st = app.state::<AppState>();
+                let cfg = st.settings.lock().unwrap();
+                (st.data_root.clone(), settings::s(&cfg, "gameMode").to_string())
+            };
+            crate::gunsmith::build(&data_root, game_mode_for_price(&mode), &arg_str(&args, 0))
+        }
 
         "view:sync" => {
             windows::sync_viewport(&app, arg(&args, 0));
