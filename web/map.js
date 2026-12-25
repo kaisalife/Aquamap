@@ -4137,6 +4137,11 @@ function applyQuestProgress(mode) {
   questLine.done = p.done;
   questLine.skip = p.doneSkip;
   questLine.ignored = p.ignored;
+  // 不变式：**已完成 ⇒ 不在任务栏**（地图上也不画它的标记）。
+  // 历史存档里两个集合会同时命中（旧版本只在 advance 那条路上取消勾选，前置连带 /
+  // 勾选推断标上的 done 会把勾选留在原地，用户 2026-12-25 报的那 9 个就是这么来的），
+  // 初始化 / 切模式时顺手清一次，任务栏的勾和地图上的标记才不会各说各话。
+  for (const id of p.done) p.checked.delete(id);
   return m;
 }
 
@@ -5640,6 +5645,13 @@ function qlSetTaskDone(taskId, done, { silent = false, at = null, cascade = true
     if (want) { questLine.done.add(id); questLine.skip.delete(id); }
     else { questLine.done.delete(id); questLine.skip.add(id); }
   }
+  // 完成 = 这一环不属于"我还在做"了：**不管是谁把 done 标上的**（手动点、截图识别、
+  // 前置连带、勾选推断），任务栏勾选都要摘掉。
+  // 用户 2026-12-25 报的就是这个：点完「水瓶座行动」完成，地图上的标记还在。
+  // 根因是"取消勾选"只挂在 advance 那一条路上，而前置连带/勾选推断走的
+  // qlSetTaskDone(..., silent, cascade:false) 不传 advance，done 标了、勾选留着，
+  // syncQuestLayer 只认 quest.checked，于是把已经做完的地点一直画在图上。
+  if (want) for (const id of ids) setQuestChecked(id, false);
   // 完成 = 前置按定义也做完了。放在这里而不是各个按钮里，是为了"所有任务"都成立：
   // 任务行、任务线每一环、整条线批量完成、以后新增的入口，全都自动带上。
   // 递归只走一层：qlMarkPrereqs 拿到的是**传递闭包**，内部调用时 cascade=false。
@@ -7900,6 +7912,11 @@ function syncQuestLayer() {
   for (const task of quest.dump.tasks || []) {
     const owners = ownersOf.get(task.id);
     if (!owners) continue;
+    // 已完成的任务不再画。写入口已经保证"完成 = 取消勾选"，这里兜的是**历史存档**
+    // （旧版本留下的 checked + done 同时存在，用户 2026-12-25 报的那 9 个），
+    // 让它们开一次就自动消失，不用用户挨个重新点一遍。
+    // 队友也勾着的时候保留：那是队友还在做的地点，不该被我的「已完成」抹掉。
+    if (owners.size === 1 && owners.has('') && questLine.done && questLine.done.has(task.id)) continue;
     const kill = taskKillZones(task, mapId, { hiddenObjectives: quest.hiddenObjectives });
     killZoneCount += kill.zones.length;
     killSpotCount += kill.spots.length;
